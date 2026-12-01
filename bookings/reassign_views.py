@@ -5,6 +5,7 @@ from rest_framework.views import APIView
 from accounts.permissions import requireAdmin
 from bookings.locks import acquire_booking_schedule_lock
 from bookings.models import Booking, BookingAuditLog
+from bookings.notifications import notify_booking_reassigned
 from bookings.serializers import AdminBookingListSerializer, AdminReassignSerializer
 from bookings.services import has_overlapping_booking
 from core.responses import api_response
@@ -142,6 +143,13 @@ class AdminReassignBookingView(APIView):
             previous_status=Booking.Status.PENDING,
             new_status=Booking.Status.APPROVED,
             reason=decision_note,
+        )
+
+        notify_booking_reassigned(
+            cancelled_booking=source,
+            approved_booking=target,
+            reason=reason,
+            decision_note=decision_note,
         )
 
         return api_response(

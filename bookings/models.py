@@ -84,3 +84,52 @@ class BookingAuditLog(models.Model):
 
     def __str__(self):
         return f"Booking #{self.booking_id} - {self.action}"
+
+
+class Notification(models.Model):
+    class Type(models.TextChoices):
+        BOOKING_SUBMITTED = "BOOKING_SUBMITTED", "Booking Submitted"
+        BOOKING_APPROVED = "BOOKING_APPROVED", "Booking Approved"
+        BOOKING_REJECTED = "BOOKING_REJECTED", "Booking Rejected"
+        BOOKING_CANCELLED = "BOOKING_CANCELLED", "Booking Cancelled"
+        BOOKING_REASSIGNED = "BOOKING_REASSIGNED", "Booking Reassigned"
+
+    recipient = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="notifications",
+    )
+    booking = models.ForeignKey(
+        Booking,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="notifications",
+    )
+    notification_type = models.CharField(
+        max_length=32,
+        choices=Type.choices,
+    )
+    title = models.CharField(max_length=160)
+    message = models.TextField()
+    is_read = models.BooleanField(default=False, db_index=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    read_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        db_table = "notifications"
+        ordering = ["-created_at", "-id"]
+        indexes = [
+            models.Index(
+                fields=["recipient", "is_read", "-created_at"],
+            ),
+            models.Index(
+                fields=["recipient", "-created_at"],
+            ),
+        ]
+
+    def __str__(self):
+        return (
+            f"Notification #{self.id} -> {self.recipient_id} "
+            f"({self.notification_type})"
+        )

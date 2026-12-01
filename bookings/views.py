@@ -11,6 +11,13 @@ from accounts.ownership import requireSameTeamOrAdmin
 from accounts.permissions import requireAdmin, requireAuth
 from bookings.locks import acquire_booking_schedule_lock
 from bookings.models import Booking, BookingAuditLog
+from bookings.notifications import (
+    notify_admin_cancelled,
+    notify_booking_approved,
+    notify_booking_rejected,
+    notify_booking_submitted,
+    notify_member_cancelled,
+)
 from bookings.serializers import (
     AdminBookingListSerializer,
     AdminCancelSerializer,
@@ -162,15 +169,17 @@ class BookingListCreateView(APIView):
             end_time=end_utc,
         )
 
-        booking = Booking.objects.create(
-            team=user.team,
-            requester=user,
-            purpose=validated["purpose"].strip(),
-            start_time=start_utc,
-            end_time=end_utc,
-            status=Booking.Status.PENDING,
-            notes=validated.get("notes", ""),
-        )
+        with transaction.atomic():
+            booking = Booking.objects.create(
+                team=user.team,
+                requester=user,
+                purpose=validated["purpose"].strip(),
+                start_time=start_utc,
+                end_time=end_utc,
+                status=Booking.Status.PENDING,
+                notes=validated.get("notes", ""),
+            )
+            notify_booking_submitted(booking)
 
         response_data = BookingDetailSerializer(booking).data
         return api_response(
@@ -290,6 +299,7 @@ class CancelOwnPendingBookingView(APIView):
 
         booking.status = Booking.Status.CANCELLED
         booking.save(update_fields=["status", "updated_at"])
+        notify_member_cancelled(booking)
 
         response_data = BookingDetailSerializer(booking).data
         return api_response(
@@ -495,6 +505,8 @@ class AdminApproveBookingView(APIView):
             reason=decision_note,
         )
 
+        notify_booking_approved(booking)
+
         response_data = AdminBookingListSerializer(booking).data
         return api_response(
             status_text="success",
@@ -572,6 +584,8 @@ class AdminRejectBookingView(APIView):
             reason=decision_note,
         )
 
+        notify_booking_rejected(booking)
+
         response_data = AdminBookingListSerializer(booking).data
         return api_response(
             status_text="success",
@@ -647,6 +661,8 @@ class AdminCancelBookingView(APIView):
             new_status=Booking.Status.CANCELLED,
             reason=reason,
         )
+
+        notify_admin_cancelled(booking, reason)
 
         response_data = AdminBookingListSerializer(booking).data
 

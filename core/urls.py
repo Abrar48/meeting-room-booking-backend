@@ -28,4 +28,6 @@ urlpatterns = [
     path("auth/", include("accounts.urls")),
     path("api/bookings/", include("bookings.urls")),
     path("bookings/", include("bookings.urls")),
+    path("api/notifications/", include("bookings.notification_urls")),
+    path("notifications/", include("bookings.notification_urls")),
 ]
