@@ -538,3 +538,77 @@ class AdminManagementTests(APITestCase):
         )
 
         self.assertEqual(response.status_code, 201)
+
+    def test_admin_can_list_teams_including_empty_ones(self):
+        response = self.client.get(self.TEAMS_URL)
+
+        self.assertEqual(response.status_code, 200)
+        body = response.json()
+        self.assertEqual(body["status"], "success")
+        self.assertEqual(body["data"]["count"], 2)
+        teams = body["data"]["teams"]
+        self.assertEqual(
+            [team["name"] for team in teams],
+            ["Engineering Team", "Marketing Team"],
+        )
+        self.assertEqual(teams[0]["member_count"], 1)
+        self.assertEqual(teams[1]["member_count"], 0)
+        self.assertEqual(
+            set(teams[0].keys()),
+            {"id", "name", "description", "member_count"},
+        )
+
+    def test_admin_teams_empty_results(self):
+        Team.objects.all().delete()
+
+        response = self.client.get(self.TEAMS_URL)
+
+        self.assertEqual(response.status_code, 200)
+        body = response.json()
+        self.assertEqual(body["data"]["count"], 0)
+        self.assertEqual(body["data"]["teams"], [])
+
+    def test_admin_can_list_users_without_sensitive_fields(self):
+        response = self.client.get(self.USERS_URL)
+
+        self.assertEqual(response.status_code, 200)
+        body = response.json()
+        self.assertEqual(body["status"], "success")
+        self.assertEqual(body["data"]["count"], 2)
+        users = body["data"]["users"]
+        self.assertEqual(
+            [u["username"] for u in users],
+            ["management_admin", "management_member"],
+        )
+        expected_fields = {
+            "id",
+            "username",
+            "email",
+            "first_name",
+            "last_name",
+            "role",
+            "team_id",
+            "team_name",
+            "is_active",
+        }
+        for user_data in users:
+            self.assertEqual(set(user_data.keys()), expected_fields)
+            self.assertNotIn("password", user_data)
+
+    def test_member_cannot_list_teams_or_users(self):
+        self.authenticate(self.member)
+
+        teams_res = self.client.get(self.TEAMS_URL)
+        users_res = self.client.get(self.USERS_URL)
+
+        self.assert_error(teams_res, 403)
+        self.assert_error(users_res, 403)
+
+    def test_unauthenticated_cannot_list_teams_or_users(self):
+        self.client.credentials()
+
+        teams_res = self.client.get(self.TEAMS_URL)
+        users_res = self.client.get(self.USERS_URL)
+
+        self.assert_error(teams_res, 401)
+        self.assert_error(users_res, 401)

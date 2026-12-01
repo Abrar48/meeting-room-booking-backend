@@ -16,6 +16,20 @@ class AdminTeamCreateSerializer(serializers.ModelSerializer):
         read_only_fields = ("id",)
 
 
+class AdminTeamListSerializer(serializers.ModelSerializer):
+    member_count = serializers.IntegerField(read_only=True)
+
+    class Meta:
+        model = Team
+        fields = (
+            "id",
+            "name",
+            "description",
+            "member_count",
+        )
+        read_only_fields = fields
+
+
 class AdminUserResponseSerializer(serializers.ModelSerializer):
     team_id = serializers.IntegerField(read_only=True)
     team_name = serializers.CharField(

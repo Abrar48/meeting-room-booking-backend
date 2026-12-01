@@ -1,22 +1,44 @@
 from django.db import IntegrityError, transaction
+from django.db.models import Count
 from rest_framework import status
 from rest_framework.views import APIView
 
 from accounts.admin_serializers import (
     AdminTeamCreateSerializer,
+    AdminTeamListSerializer,
     AdminUserIdSerializer,
     AdminUserManagementSerializer,
     AdminUserResponseSerializer,
 )
-from accounts.models import User
+from accounts.models import Team, User
 from accounts.permissions import requireAdmin
 from core.responses import api_response
 
 
 class AdminTeamCreateView(APIView):
-    """Allow an ADMIN to create a new team."""
+    """Allow an ADMIN to list or create teams."""
 
     permission_classes = [requireAdmin]
+
+    def get(self, request):
+        teams = Team.objects.annotate(
+            member_count=Count("members"),
+        ).order_by("name", "id")
+
+        serialized = AdminTeamListSerializer(
+            teams,
+            many=True,
+        ).data
+
+        return api_response(
+            status_text="success",
+            message="Teams retrieved successfully.",
+            data={
+                "count": len(serialized),
+                "teams": serialized,
+            },
+            status_code=status.HTTP_200_OK,
+        )
 
     def post(self, request):
         serializer = AdminTeamCreateSerializer(
@@ -55,13 +77,33 @@ class AdminTeamCreateView(APIView):
 
 class AdminUserManagementView(APIView):
     """
+    GET /api/admin/users
     POST /api/admin/users
 
-    Create a user when user_id is omitted.
-    Update an existing user when user_id is provided.
+    List users or create/update a user.
     """
 
     permission_classes = [requireAdmin]
+
+    def get(self, request):
+        users = User.objects.select_related(
+            "team",
+        ).order_by("id")
+
+        serialized = AdminUserResponseSerializer(
+            users,
+            many=True,
+        ).data
+
+        return api_response(
+            status_text="success",
+            message="Users retrieved successfully.",
+            data={
+                "count": len(serialized),
+                "users": serialized,
+            },
+            status_code=status.HTTP_200_OK,
+        )
 
     def post(self, request):
         try:
