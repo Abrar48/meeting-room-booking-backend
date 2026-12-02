@@ -129,6 +129,55 @@ USE_TZ = True
 # https://docs.djangoproject.com/en/6.1/howto/static-files/
 
 STATIC_URL = 'static/'
+STATIC_ROOT = BASE_DIR / 'staticfiles'
+
+# Production security settings (all safe/disabled by default for local HTTP dev)
+SECURE_SSL_REDIRECT = (
+    os.getenv('SECURE_SSL_REDIRECT', 'False').lower() == 'true'
+)
+SESSION_COOKIE_SECURE = (
+    os.getenv('SESSION_COOKIE_SECURE', 'False').lower() == 'true'
+)
+CSRF_COOKIE_SECURE = (
+    os.getenv('CSRF_COOKIE_SECURE', 'False').lower() == 'true'
+)
+SECURE_HSTS_SECONDS = int(os.getenv('SECURE_HSTS_SECONDS', '0'))
+SECURE_HSTS_INCLUDE_SUBDOMAINS = (
+    os.getenv('SECURE_HSTS_INCLUDE_SUBDOMAINS', 'False').lower() == 'true'
+)
+SECURE_HSTS_PRELOAD = (
+    os.getenv('SECURE_HSTS_PRELOAD', 'False').lower() == 'true'
+)
+CSRF_TRUSTED_ORIGINS = [
+    origin.strip()
+    for origin in os.getenv('CSRF_TRUSTED_ORIGINS', '').split(',')
+    if origin.strip()
+]
+if os.getenv('TRUST_PROXY_SSL_HEADER', 'False').lower() == 'true':
+    SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
+
+# Auth rate-limiting configuration
+AUTH_TRUST_X_FORWARDED_FOR = (
+    os.getenv('AUTH_TRUST_X_FORWARDED_FOR', 'False').lower() == 'true'
+)
+AUTH_LOGIN_ACCOUNT_MAX_ATTEMPTS = int(
+    os.getenv('AUTH_LOGIN_ACCOUNT_MAX_ATTEMPTS', '5'),
+)
+AUTH_LOGIN_ACCOUNT_WINDOW_SECONDS = int(
+    os.getenv('AUTH_LOGIN_ACCOUNT_WINDOW_SECONDS', '900'),
+)
+AUTH_LOGIN_IP_MAX_ATTEMPTS = int(
+    os.getenv('AUTH_LOGIN_IP_MAX_ATTEMPTS', '25'),
+)
+AUTH_LOGIN_IP_WINDOW_SECONDS = int(
+    os.getenv('AUTH_LOGIN_IP_WINDOW_SECONDS', '900'),
+)
+AUTH_PASSWORD_CHANGE_MAX_ATTEMPTS = int(
+    os.getenv('AUTH_PASSWORD_CHANGE_MAX_ATTEMPTS', '5'),
+)
+AUTH_PASSWORD_CHANGE_WINDOW_SECONDS = int(
+    os.getenv('AUTH_PASSWORD_CHANGE_WINDOW_SECONDS', '900'),
+)
 
 
 # Email

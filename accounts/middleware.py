@@ -26,8 +26,15 @@ class TokenVerificationMiddleware:
             or path.startswith("/api/")
             or path.startswith("/auth/")
             or path.startswith("/bookings/")
+            or path.startswith("/notifications/")
             or path == "/admin/bookings"
             or path.startswith("/admin/bookings/")
+            or path == "/admin/teams"
+            or path.startswith("/admin/teams/")
+            or path == "/admin/users"
+            or path.startswith("/admin/users/")
+            or path == "/admin/audit-logs"
+            or path.startswith("/admin/audit-logs/")
         )
 
     def __call__(self, request):
@@ -60,6 +67,7 @@ class TokenVerificationMiddleware:
             403: "You do not have permission to perform this action.",
             404: "Resource not found.",
             409: "Booking schedule conflict.",
+            429: "Too many requests. Please try again later.",
         }
 
         if response.status_code not in error_messages:

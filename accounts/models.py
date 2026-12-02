@@ -42,3 +42,16 @@ class User(AbstractUser):
 
     def __str__(self):
         return f"{self.username} ({self.role})"
+
+
+class AuthRateLimit(models.Model):
+    key = models.CharField(max_length=128, unique=True)
+    attempts = models.PositiveIntegerField(default=0)
+    window_started_at = models.DateTimeField()
+    locked_until = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        db_table = "auth_rate_limits"
+
+    def __str__(self):
+        return f"{self.key} (attempts={self.attempts})"

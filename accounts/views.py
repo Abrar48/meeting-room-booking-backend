@@ -1,3 +1,4 @@
+from django.conf import settings
 from django.contrib.auth import authenticate
 from django.db import IntegrityError, transaction
 from rest_framework import status
@@ -7,6 +8,13 @@ from rest_framework_simplejwt.tokens import RefreshToken
 
 from accounts.models import User
 from accounts.permissions import requireAdmin, requireAuth
+from accounts.rate_limit import (
+    build_login_rate_limit_keys,
+    build_password_change_key,
+    check_rate_limit,
+    clear_rate_limit,
+    record_failure,
+)
 from accounts.serializers import (
     ChangePasswordSerializer,
     LoginSerializer,
@@ -14,6 +22,17 @@ from accounts.serializers import (
     UserProfileSerializer,
 )
 from core.responses import api_response
+
+
+def _rate_limited_response(message: str, retry_after: int):
+    response = api_response(
+        status_text="error",
+        message=message,
+        data={"retry_after": retry_after},
+        status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+    )
+    response["Retry-After"] = str(retry_after)
+    return response
 
 
 class LoginView(APIView):
@@ -32,14 +51,39 @@ class LoginView(APIView):
         username = serializer.validated_data["username"]
         password = serializer.validated_data["password"]
 
+        acct_key, ip_key = build_login_rate_limit_keys(request, username)
+        acct_retry = check_rate_limit(acct_key)
+        ip_retry = check_rate_limit(ip_key)
+        active_retry = max(
+            acct_retry or 0,
+            ip_retry or 0,
+        )
+        if active_retry > 0:
+            return _rate_limited_response(
+                "Too many failed login attempts. Please try again later.",
+                active_retry,
+            )
+
         user = authenticate(request, username=username, password=password)
         if user is None:
+            record_failure(
+                acct_key,
+                max_attempts=settings.AUTH_LOGIN_ACCOUNT_MAX_ATTEMPTS,
+                window_seconds=settings.AUTH_LOGIN_ACCOUNT_WINDOW_SECONDS,
+            )
+            record_failure(
+                ip_key,
+                max_attempts=settings.AUTH_LOGIN_IP_MAX_ATTEMPTS,
+                window_seconds=settings.AUTH_LOGIN_IP_WINDOW_SECONDS,
+            )
             return api_response(
                 status_text="error",
                 message="Invalid username or password.",
                 data={},
                 status_code=status.HTTP_401_UNAUTHORIZED,
             )
+
+        clear_rate_limit(acct_key)
 
         refresh = RefreshToken.for_user(user)
         refresh["token_version"] = user.token_version
@@ -117,24 +161,52 @@ class ChangePasswordView(APIView):
 
     permission_classes = [requireAuth]
 
-    @transaction.atomic
     def post(self, request):
-        user = User.objects.select_for_update().get(pk=request.user.pk)
-        serializer = ChangePasswordSerializer(
-            data=request.data,
-            context={"user": user},
-        )
+        pw_key = build_password_change_key(request.user.id)
+        retry_after = check_rate_limit(pw_key)
+        if retry_after is not None:
+            return _rate_limited_response(
+                "Too many incorrect password attempts. Please try again later.",
+                retry_after,
+            )
+
+        with transaction.atomic():
+            user = User.objects.select_for_update().get(pk=request.user.pk)
+            serializer = ChangePasswordSerializer(
+                data=request.data,
+                context={"user": user},
+            )
+            if not serializer.is_valid():
+                is_wrong_current = "current_password" in serializer.errors
+                errors_payload = serializer.errors
+            else:
+                is_wrong_current = False
+                user.set_password(serializer.validated_data["new_password"])
+                user.token_version += 1
+                user.save(update_fields=["password", "token_version"])
+
+        if is_wrong_current:
+            record_failure(
+                pw_key,
+                max_attempts=settings.AUTH_PASSWORD_CHANGE_MAX_ATTEMPTS,
+                window_seconds=settings.AUTH_PASSWORD_CHANGE_WINDOW_SECONDS,
+            )
+            return api_response(
+                status_text="error",
+                message="Validation failed.",
+                data=errors_payload,
+                status_code=status.HTTP_400_BAD_REQUEST,
+            )
+
         if not serializer.is_valid():
             return api_response(
                 status_text="error",
                 message="Validation failed.",
-                data=serializer.errors,
+                data=errors_payload,
                 status_code=status.HTTP_400_BAD_REQUEST,
             )
 
-        user.set_password(serializer.validated_data["new_password"])
-        user.token_version += 1
-        user.save(update_fields=["password", "token_version"])
+        clear_rate_limit(pw_key)
 
         return api_response(
             status_text="success",
