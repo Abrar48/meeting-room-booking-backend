@@ -4,6 +4,7 @@ from accounts.admin_views import (
     AdminTeamCreateView,
     AdminUserManagementView,
 )
+from bookings.audit_views import AdminAuditLogListView
 from bookings.reassign_views import AdminReassignBookingView
 from bookings.views import (
     AdminApproveBookingView,
@@ -82,5 +83,15 @@ urlpatterns = [
         "bookings/<int:booking_id>/reassign",
         AdminReassignBookingView.as_view(),
         name="admin-booking-reassign-no-slash",
+    ),
+    path(
+        "audit-logs/",
+        AdminAuditLogListView.as_view(),
+        name="admin-audit-log-list",
+    ),
+    path(
+        "audit-logs",
+        AdminAuditLogListView.as_view(),
+        name="admin-audit-log-list-no-slash",
     ),
 ]
