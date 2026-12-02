@@ -1,7 +1,8 @@
 from django.http import JsonResponse
 from rest_framework.exceptions import AuthenticationFailed
-from rest_framework_simplejwt.authentication import JWTAuthentication
 from rest_framework_simplejwt.exceptions import InvalidToken, TokenError
+
+from accounts.authentication import VersionedJWTAuthentication
 
 
 class TokenVerificationMiddleware:
@@ -14,7 +15,7 @@ class TokenVerificationMiddleware:
 
     def __init__(self, get_response):
         self.get_response = get_response
-        self.jwt_auth = JWTAuthentication()
+        self.jwt_auth = VersionedJWTAuthentication()
 
     @staticmethod
     def is_api_request(request):

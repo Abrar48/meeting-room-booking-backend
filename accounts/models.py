@@ -35,6 +35,7 @@ class User(AbstractUser):
         blank=True,
         related_name="members",
     )
+    token_version = models.PositiveIntegerField(default=1)
 
     class Meta:
         db_table = "users"

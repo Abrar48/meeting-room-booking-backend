@@ -248,6 +248,7 @@ class AdminUserManagementSerializer(serializers.Serializer):
 
         if password is not None:
             instance.set_password(password)
+            instance.token_version += 1
 
         instance.save()
 
