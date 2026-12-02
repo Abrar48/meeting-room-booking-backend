@@ -9,6 +9,7 @@ from rest_framework_simplejwt.tokens import AccessToken, RefreshToken
 from accounts.models import AuthRateLimit, Team, User
 from accounts.rate_limit import (
     build_password_change_key,
+    cleanup_expired_rate_limits,
     record_failure,
 )
 
@@ -256,3 +257,30 @@ class SecurityHardeningTests(APITestCase):
         self.member_a.is_active = False
         self.member_a.save(update_fields=["is_active"])
         self.assertEqual(self.client.get(self.ME_URL).status_code, 401)
+
+    def test_cleanup_expired_rate_limits_preserves_active_locks(self):
+        now = timezone.now()
+        expired_lock = AuthRateLimit.objects.create(
+            key="expired_lock_key",
+            attempts=5,
+            window_started_at=now - timedelta(minutes=30),
+            locked_until=now - timedelta(seconds=1),
+        )
+        active_lock = AuthRateLimit.objects.create(
+            key="active_lock_key",
+            attempts=5,
+            window_started_at=now - timedelta(minutes=2),
+            locked_until=now + timedelta(minutes=10),
+        )
+        active_window = AuthRateLimit.objects.create(
+            key="active_window_key",
+            attempts=2,
+            window_started_at=now - timedelta(minutes=2),
+            locked_until=None,
+        )
+
+        deleted = cleanup_expired_rate_limits(max_window_seconds=900, now=now)
+        self.assertEqual(deleted, 1)
+        self.assertFalse(AuthRateLimit.objects.filter(pk=expired_lock.pk).exists())
+        self.assertTrue(AuthRateLimit.objects.filter(pk=active_lock.pk).exists())
+        self.assertTrue(AuthRateLimit.objects.filter(pk=active_window.pk).exists())

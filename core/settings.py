@@ -183,9 +183,18 @@ AUTH_PASSWORD_CHANGE_WINDOW_SECONDS = int(
 # Email
 # https://docs.djangoproject.com/en/6.1/topics/email/#topic-email-configuration
 
+DEFAULT_MAILER_BACKEND = (
+    'django.core.mail.backends.console.EmailBackend'
+    if DEBUG
+    else 'django.core.mail.backends.smtp.EmailBackend'
+)
+
 MAILERS = {
     'default': {
-        'BACKEND': 'django.core.mail.backends.console.EmailBackend',
+        'BACKEND': os.getenv('EMAIL_BACKEND', DEFAULT_MAILER_BACKEND),
+        'HOST': os.getenv('EMAIL_HOST', 'localhost'),
+        'PORT': int(os.getenv('EMAIL_PORT', '25')),
+        'USE_TLS': os.getenv('EMAIL_USE_TLS', 'False').lower() == 'true',
     },
 }
 

@@ -3,7 +3,8 @@ import math
 from datetime import timedelta
 
 from django.conf import settings
-from django.db import transaction
+from django.db import IntegrityError, transaction
+from django.db.models import Q
 from django.utils import timezone
 
 from accounts.models import AuthRateLimit
@@ -79,17 +80,17 @@ def record_failure(
         )
 
         if record is None:
-            is_locked = 1 >= max_attempts
-            locked_until = (
-                current_time + window_delta if is_locked else None
-            )
-            AuthRateLimit.objects.create(
-                key=key,
-                attempts=1,
-                window_started_at=current_time,
-                locked_until=locked_until,
-            )
-            return window_seconds if is_locked else None
+            try:
+                with transaction.atomic():
+                    AuthRateLimit.objects.create(
+                        key=key,
+                        attempts=0,
+                        window_started_at=current_time,
+                        locked_until=None,
+                    )
+            except IntegrityError:
+                pass
+            record = AuthRateLimit.objects.select_for_update().get(key=key)
 
         window_expired = (
             record.window_started_at + window_delta <= current_time
@@ -123,3 +124,22 @@ def record_failure(
 def clear_rate_limit(key: str) -> None:
     with transaction.atomic():
         AuthRateLimit.objects.filter(key=key).delete()
+
+
+def cleanup_expired_rate_limits(
+    *,
+    max_window_seconds: int = 3600,
+    now=None,
+) -> int:
+    """
+    Safely delete expired rate-limit records without removing any active
+    lockouts or open failure windows.
+    """
+    current_time = now or timezone.now()
+    stale_cutoff = current_time - timedelta(seconds=max_window_seconds)
+
+    deleted_count, _ = AuthRateLimit.objects.filter(
+        Q(locked_until__isnull=False, locked_until__lte=current_time)
+        | Q(locked_until__isnull=True, window_started_at__lte=stale_cutoff),
+    ).delete()
+    return deleted_count
