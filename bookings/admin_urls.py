@@ -5,12 +5,19 @@ from accounts.admin_views import (
     AdminUserManagementView,
 )
 from bookings.audit_views import AdminAuditLogListView
+from bookings.lifecycle_views import (
+    AdminExtensionApproveView,
+    AdminExtensionPreviewView,
+    AdminExtensionRejectView,
+    AdminExtensionRequestListView,
+)
 from bookings.reassign_views import AdminReassignBookingView
 from bookings.views import (
     AdminApproveBookingView,
     AdminBookingListView,
     AdminCancelBookingView,
     AdminRejectBookingView,
+    AdminRescheduleApproveBookingView,
 )
 
 urlpatterns = [
@@ -85,6 +92,16 @@ urlpatterns = [
         name="admin-booking-reassign-no-slash",
     ),
     path(
+        "bookings/<int:booking_id>/reschedule-approve/",
+        AdminRescheduleApproveBookingView.as_view(),
+        name="admin-booking-reschedule-approve",
+    ),
+    path(
+        "bookings/<int:booking_id>/reschedule-approve",
+        AdminRescheduleApproveBookingView.as_view(),
+        name="admin-booking-reschedule-approve-no-slash",
+    ),
+    path(
         "audit-logs/",
         AdminAuditLogListView.as_view(),
         name="admin-audit-log-list",
@@ -93,5 +110,45 @@ urlpatterns = [
         "audit-logs",
         AdminAuditLogListView.as_view(),
         name="admin-audit-log-list-no-slash",
+    ),
+    path(
+        "extension-requests/",
+        AdminExtensionRequestListView.as_view(),
+        name="admin-extension-request-list",
+    ),
+    path(
+        "extension-requests",
+        AdminExtensionRequestListView.as_view(),
+        name="admin-extension-request-list-no-slash",
+    ),
+    path(
+        "extension-requests/<int:extension_id>/preview/",
+        AdminExtensionPreviewView.as_view(),
+        name="admin-extension-request-preview",
+    ),
+    path(
+        "extension-requests/<int:extension_id>/preview",
+        AdminExtensionPreviewView.as_view(),
+        name="admin-extension-request-preview-no-slash",
+    ),
+    path(
+        "extension-requests/<int:extension_id>/approve/",
+        AdminExtensionApproveView.as_view(),
+        name="admin-extension-request-approve",
+    ),
+    path(
+        "extension-requests/<int:extension_id>/approve",
+        AdminExtensionApproveView.as_view(),
+        name="admin-extension-request-approve-no-slash",
+    ),
+    path(
+        "extension-requests/<int:extension_id>/reject/",
+        AdminExtensionRejectView.as_view(),
+        name="admin-extension-request-reject",
+    ),
+    path(
+        "extension-requests/<int:extension_id>/reject",
+        AdminExtensionRejectView.as_view(),
+        name="admin-extension-request-reject-no-slash",
     ),
 ]

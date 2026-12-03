@@ -10,6 +10,7 @@ class Booking(models.Model):
         APPROVED = "APPROVED", "Approved"
         REJECTED = "REJECTED", "Rejected"
         CANCELLED = "CANCELLED", "Cancelled"
+        EXPIRED = "EXPIRED", "Expired"
 
     team = models.ForeignKey(
         Team,
@@ -24,6 +25,14 @@ class Booking(models.Model):
     purpose = models.CharField(max_length=255)
     start_time = models.DateTimeField()
     end_time = models.DateTimeField()
+    original_start_time = models.DateTimeField(null=True, blank=True)
+    original_end_time = models.DateTimeField(null=True, blank=True)
+    actual_start_time = models.DateTimeField(null=True, blank=True)
+    actual_finish_time = models.DateTimeField(null=True, blank=True)
+    released_early = models.BooleanField(default=False)
+    cumulative_extension_minutes = models.PositiveIntegerField(default=0)
+    rescheduled_count = models.PositiveIntegerField(default=0)
+    expired_at = models.DateTimeField(null=True, blank=True)
     status = models.CharField(
         max_length=20,
         choices=Status.choices,
@@ -46,12 +55,94 @@ class Booking(models.Model):
         return f"{self.purpose} - {self.team.name} ({self.status})"
 
 
+class MeetingExtensionRequest(models.Model):
+    class Status(models.TextChoices):
+        PENDING = "PENDING", "Pending"
+        APPROVED = "APPROVED", "Approved"
+        REJECTED = "REJECTED", "Rejected"
+        WITHDRAWN = "WITHDRAWN", "Withdrawn"
+        EXPIRED = "EXPIRED", "Expired"
+
+    class ApprovalMode(models.TextChoices):
+        NONE = "NONE", "None"
+        AUTO = "AUTO", "Automatic"
+        ADMIN = "ADMIN", "Admin"
+
+    booking = models.ForeignKey(
+        Booking,
+        on_delete=models.CASCADE,
+        related_name="extension_requests",
+    )
+    requester = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="requested_extensions",
+    )
+    requested_minutes = models.PositiveIntegerField()
+    note = models.TextField(blank=True, default="")
+    status = models.CharField(
+        max_length=20,
+        choices=Status.choices,
+        default=Status.PENDING,
+        db_index=True,
+    )
+    approval_mode = models.CharField(
+        max_length=16,
+        choices=ApprovalMode.choices,
+        default=ApprovalMode.NONE,
+    )
+    previous_end_time = models.DateTimeField()
+    proposed_end_time = models.DateTimeField()
+    decided_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="decided_extensions",
+    )
+    decided_at = models.DateTimeField(null=True, blank=True)
+    decision_note = models.TextField(blank=True, default="")
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = "meeting_extension_requests"
+        ordering = ["-created_at", "-id"]
+        indexes = [
+            models.Index(fields=["status", "-created_at"]),
+            models.Index(fields=["booking", "status"]),
+        ]
+
+    def __str__(self):
+        return (
+            f"Extension #{self.id} for Booking #{self.booking_id} "
+            f"(+{self.requested_minutes}m, {self.status})"
+        )
+
+
 class BookingAuditLog(models.Model):
     class Action(models.TextChoices):
         APPROVED = "APPROVED", "Approved"
         REJECTED = "REJECTED", "Rejected"
         CANCELLED = "CANCELLED", "Cancelled"
         REASSIGNED = "REASSIGNED", "Reassigned"
+        STARTED = "STARTED", "Started"
+        FINISHED = "FINISHED", "Finished"
+        EARLY_FINISHED = "EARLY_FINISHED", "Early Finished"
+        EXTENSION_REQUESTED = "EXTENSION_REQUESTED", "Extension Requested"
+        EXTENSION_AUTO_APPROVED = (
+            "EXTENSION_AUTO_APPROVED",
+            "Extension Auto Approved",
+        )
+        EXTENSION_ADMIN_APPROVED = (
+            "EXTENSION_ADMIN_APPROVED",
+            "Extension Admin Approved",
+        )
+        EXTENSION_REJECTED = "EXTENSION_REJECTED", "Extension Rejected"
+        EXTENSION_WITHDRAWN = "EXTENSION_WITHDRAWN", "Extension Withdrawn"
+        RESCHEDULED = "RESCHEDULED", "Rescheduled"
+        EXPIRED = "EXPIRED", "Expired"
+        PENDING_RESCHEDULED = "PENDING_RESCHEDULED", "Pending Rescheduled"
 
     booking = models.ForeignKey(
         Booking,
@@ -64,7 +155,7 @@ class BookingAuditLog(models.Model):
         null=True,
         related_name="performed_booking_actions",
     )
-    action = models.CharField(max_length=20, choices=Action.choices)
+    action = models.CharField(max_length=32, choices=Action.choices)
     previous_status = models.CharField(
         max_length=20,
         choices=Booking.Status.choices,
@@ -76,6 +167,20 @@ class BookingAuditLog(models.Model):
         choices=Booking.Status.choices,
     )
     reason = models.TextField(blank=True, default="")
+    previous_start_time = models.DateTimeField(null=True, blank=True)
+    previous_end_time = models.DateTimeField(null=True, blank=True)
+    updated_start_time = models.DateTimeField(null=True, blank=True)
+    updated_end_time = models.DateTimeField(null=True, blank=True)
+    original_start_time = models.DateTimeField(null=True, blank=True)
+    original_end_time = models.DateTimeField(null=True, blank=True)
+    duration_delta_minutes = models.IntegerField(null=True, blank=True)
+    extension_request = models.ForeignKey(
+        MeetingExtensionRequest,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="audit_logs",
+    )
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
@@ -93,6 +198,13 @@ class Notification(models.Model):
         BOOKING_REJECTED = "BOOKING_REJECTED", "Booking Rejected"
         BOOKING_CANCELLED = "BOOKING_CANCELLED", "Booking Cancelled"
         BOOKING_REASSIGNED = "BOOKING_REASSIGNED", "Booking Reassigned"
+        EXTENSION_REQUESTED = "EXTENSION_REQUESTED", "Extension Requested"
+        EXTENSION_APPROVED = "EXTENSION_APPROVED", "Extension Approved"
+        EXTENSION_REJECTED = "EXTENSION_REJECTED", "Extension Rejected"
+        EXTENSION_WITHDRAWN = "EXTENSION_WITHDRAWN", "Extension Withdrawn"
+        MEETING_RESCHEDULED = "MEETING_RESCHEDULED", "Meeting Rescheduled"
+        BOOKING_EXPIRED = "BOOKING_EXPIRED", "Booking Expired"
+        BOOKING_RESCHEDULED = "BOOKING_RESCHEDULED", "Booking Rescheduled"
 
     recipient = models.ForeignKey(
         settings.AUTH_USER_MODEL,

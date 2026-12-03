@@ -50,8 +50,18 @@ A Django REST Framework (DRF) backend service for managing meeting room schedule
 - **Admin-Controlled Provisioning:** Public signup/registration and refresh-token redemption endpoints are **not** supported. Accounts are created and managed by `ADMIN` users (`TEAM_MEMBER` accounts must belong to a `Team`).
 - **JWT & `token_version`:** `VersionedJWTAuthentication` rejects expired, malformed, tampered, inactive-account, and pre-password-change/pre-admin-reset tokens (`401`) and reads current `role`/`team_id` from the database on each request.
 - **Atomic Rate Limiting:** `AuthRateLimit` (`auth_rate_limits` table) uses `transaction.atomic()` + `select_for_update()` to enforce `5` failed login attempts per normalized identifier (`900s`), `25` per `REMOTE_ADDR` (`900s`), and `5` incorrect current-password attempts (`900s`), returning HTTP `429` with `Retry-After` and `data.retry_after`. Periodic cleanup of expired rows: `python manage.py cleanup_rate_limits`.
-- **Booking Lifecycle & Concurrency:** Requests start `PENDING`, validate future/non-empty time ranges and `APPROVED` overlaps (`startA < endB AND endA > startB`, back-to-back allowed), and use `acquire_booking_schedule_lock()` + `select_for_update()` on approve, cancel, and atomic reassign (`409 Conflict` on overlap).
-- **Notifications & Audit Logs:** All booking transitions create persistent `Notification` records and `BookingAuditLog` entries inside the same `@transaction.atomic` block.
+- **Booking Lifecycle & Concurrency:** Requests start `PENDING`, validate future/non-empty time ranges and `APPROVED` overlaps (`startA < endB AND endA > startB`, back-to-back allowed), and use `acquire_booking_schedule_lock()` + `select_for_update()` on approve, cancel, atomic reassign, meeting start/finish/early-release, and extension approval/cascading reschedule (`409 Conflict` on overlap or stale `preview_hash`).
+- **Smart Meeting Lifecycle & Extension Policies (`core/settings.py`):**
+  - `MEETING_EXTENSION_PRESETS = [5, 10, 15, 20, 30]`
+  - `MEETING_MAX_CUMULATIVE_EXTENSION_MINUTES = 30`
+  - `MEETING_MAX_RESCHEDULE_DELAY_MINUTES = 30`
+  - `MEETING_ENDING_SOON_MINUTES = 10`
+  - `MEETING_RESCHEDULE_SAME_LOCAL_DAY = True` (`Asia/Dhaka`)
+- **Next-Day Pending Booking Expiration & Same-Day Rescheduling:**
+  - Ordinary `PENDING` bookings remain `PENDING` throughout their entire scheduled `Asia/Dhaka` calendar day (`start_time` local date, including cross-midnight bookings anchored to `start_time` local date) and transition to `EXPIRED` at `00:00` the next `Asia/Dhaka` day (preserving records, recording `expired_at`, system `BookingAuditLog(actor=None, action="EXPIRED")`, and `BOOKING_EXPIRED` notification).
+  - Run `python manage.py expire_pending_bookings` every minute via cron (`* * * * * cd /path/to/backend && /path/to/venv/bin/python manage.py expire_pending_bookings >> /var/log/expire_bookings.log 2>&1`) or a `systemd` timer (`OnCalendar=*-*-* *:*:00`). API reads and Admin mutations also reconcile overdue `PENDING` bookings automatically so expired requests are never actionable even if the scheduler is delayed.
+  - Same-day `PENDING` bookings whose requested `start_time` has passed cannot be approved directly (`409 Conflict`); Admins must use `POST /api/admin/bookings/<id>/reschedule-approve/` to assign a future slot on the same `Asia/Dhaka` day while preserving `original_start_time`/`original_end_time`.
+- **Notifications & Audit Logs:** All booking transitions, lifecycle events (`STARTED`, `FINISHED`, `EARLY_FINISHED`), extension decisions (`latest_extension` included on team/admin booking payloads), automatic expirations (`EXPIRED`), and reschedules (`RESCHEDULED`, `PENDING_RESCHEDULED`) create persistent `Notification` and `BookingAuditLog` records inside `@transaction.atomic`.
 
 ## Implemented API Endpoints
 
@@ -63,10 +73,16 @@ All responses use `{"status": "success" | "error", "data": {...}, "message": "..
 | `POST` | `/api/auth/login/` | Public (Rate-limited) | Returns `access_token`, `refresh_token`, `user` |
 | `GET` / `PATCH` | `/api/auth/me/` | Authenticated | View own profile; update `first_name`, `last_name`, `email` |
 | `POST` | `/api/auth/change-password/` | Authenticated (Rate-limited) | Validates `current_password`, `new_password`, `confirm_password`; increments `token_version` |
-| `GET` | `/api/bookings/schedule/` | Public / Role-aware | Confirmed (`APPROVED`) bookings (`start_date`, `end_date`) |
+| `GET` | `/api/bookings/schedule/` | Public / Role-aware | Confirmed (`APPROVED`) bookings (`start_date`, `end_date`); optional `tz=Asia/Dhaka` and `include_own_team=true` (returns authenticated member's own non-confirmed requests only) |
 | `POST` | `/api/bookings/` | Authenticated (with team) | Submit `PENDING` booking (`purpose`, `start_time`, `end_time`, `notes`) |
 | `GET` | `/api/bookings/my-requests/` | Authenticated (with team) | Team-scoped requests |
 | `PATCH` | `/api/bookings/<id>/cancel/` | Requester | Cancel own `PENDING` request |
+| `GET` | `/api/bookings/current-meeting/` | Authenticated | `server_time`, `active_meeting`, `upcoming_meeting`, `policies` |
+| `POST` | `/api/bookings/<id>/start/` | Team Member / `ADMIN` | Start `APPROVED` meeting; records `actual_start_time` |
+| `POST` | `/api/bookings/<id>/finish/` | Team Member / `ADMIN` | Finish meeting; releases unused future slot if early |
+| `GET` / `POST` | `/api/bookings/<id>/extensions/` | Team Member / `ADMIN` | List extensions or request extension (auto-approves if conflict-free) |
+| `PATCH` | `/api/bookings/<id>/extensions/<ext_id>/` | Team Member / `ADMIN` | Modify `PENDING` extension request |
+| `POST` | `/api/bookings/<id>/extensions/<ext_id>/withdraw/` | Team Member / `ADMIN` | Withdraw `PENDING` extension request |
 | `GET` | `/api/notifications/` | Authenticated | Bounded list (`limit`, `offset`) + total `unread_count` |
 | `PATCH` | `/api/notifications/<id>/read/` | Authenticated (Owner) | Idempotent mark-one-read (`404` if not owner) |
 | `PATCH` | `/api/notifications/read-all/` | Authenticated | Mark all owned notifications read |
@@ -75,9 +91,14 @@ All responses use `{"status": "success" | "error", "data": {...}, "message": "..
 | `PATCH` | `/api/admin/bookings/<id>/reject/` | `ADMIN` | Optional `decision_note` |
 | `PATCH` | `/api/admin/bookings/<id>/admin-cancel/` | `ADMIN` | Required `reason`; cancels `APPROVED` booking |
 | `POST` | `/api/admin/bookings/<id>/reassign/` | `ADMIN` | Atomic cancel + approve (`target_booking_id`, `reason`, optional `decision_note`) |
+| `POST` | `/api/admin/bookings/<id>/reschedule-approve/` | `ADMIN` | Reschedule same-day `PENDING` booking to a future slot on the same `Asia/Dhaka` day & approve (`new_start_time`, `new_end_time`, `reason`; `409` on overlap/expired) |
 | `GET` / `POST` | `/api/admin/teams/` | `ADMIN` | List teams with `member_count` or create team (`name`, `description`) |
 | `GET` / `POST` | `/api/admin/users/` | `ADMIN` | List users or create/update (`user_id` for partial update) |
 | `GET` | `/api/admin/audit-logs/` | `ADMIN` | Read-only; filters `action`, `booking_id`, `actor_id`, `start_date`/`end_date` (`Asia/Dhaka`), `search`, `limit`, `offset` |
+| `GET` | `/api/admin/extension-requests/` | `ADMIN` | List meeting extension requests (optional `status` filter) |
+| `GET` | `/api/admin/extension-requests/<ext_id>/preview/` | `ADMIN` | Calculate cascading reschedule impact preview & `preview_hash` |
+| `POST` | `/api/admin/extension-requests/<ext_id>/approve/` | `ADMIN` | Approve & cascade-reschedule downstream bookings (`409` on stale `preview_hash`) |
+| `POST` | `/api/admin/extension-requests/<ext_id>/reject/` | `ADMIN` | Reject extension request (`decision_note` required) |
 
 ## Testing & Code Quality
 

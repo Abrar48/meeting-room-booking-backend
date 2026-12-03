@@ -1,5 +1,13 @@
 from django.urls import path
 
+from bookings.lifecycle_views import (
+    BookingExtensionListCreateView,
+    BookingExtensionModifyView,
+    BookingExtensionWithdrawView,
+    CurrentMeetingView,
+    FinishMeetingView,
+    StartMeetingView,
+)
 from bookings.views import (
     BookingListCreateView,
     CancelOwnPendingBookingView,
@@ -13,6 +21,8 @@ urlpatterns = [
     path("schedule", ScheduleListView.as_view(), name="booking-schedule-no-slash"),
     path("my-requests/", MyTeamRequestsView.as_view(), name="booking-my-requests"),
     path("my-requests", MyTeamRequestsView.as_view(), name="booking-my-requests-no-slash"),
+    path("current-meeting/", CurrentMeetingView.as_view(), name="booking-current-meeting"),
+    path("current-meeting", CurrentMeetingView.as_view(), name="booking-current-meeting-no-slash"),
     path(
         "<int:booking_id>/cancel/",
         CancelOwnPendingBookingView.as_view(),
@@ -22,5 +32,55 @@ urlpatterns = [
         "<int:booking_id>/cancel",
         CancelOwnPendingBookingView.as_view(),
         name="booking-cancel-no-slash",
+    ),
+    path(
+        "<int:booking_id>/start/",
+        StartMeetingView.as_view(),
+        name="booking-start",
+    ),
+    path(
+        "<int:booking_id>/start",
+        StartMeetingView.as_view(),
+        name="booking-start-no-slash",
+    ),
+    path(
+        "<int:booking_id>/finish/",
+        FinishMeetingView.as_view(),
+        name="booking-finish",
+    ),
+    path(
+        "<int:booking_id>/finish",
+        FinishMeetingView.as_view(),
+        name="booking-finish-no-slash",
+    ),
+    path(
+        "<int:booking_id>/extensions/",
+        BookingExtensionListCreateView.as_view(),
+        name="booking-extensions",
+    ),
+    path(
+        "<int:booking_id>/extensions",
+        BookingExtensionListCreateView.as_view(),
+        name="booking-extensions-no-slash",
+    ),
+    path(
+        "<int:booking_id>/extensions/<int:extension_id>/",
+        BookingExtensionModifyView.as_view(),
+        name="booking-extension-modify",
+    ),
+    path(
+        "<int:booking_id>/extensions/<int:extension_id>",
+        BookingExtensionModifyView.as_view(),
+        name="booking-extension-modify-no-slash",
+    ),
+    path(
+        "<int:booking_id>/extensions/<int:extension_id>/withdraw/",
+        BookingExtensionWithdrawView.as_view(),
+        name="booking-extension-withdraw",
+    ),
+    path(
+        "<int:booking_id>/extensions/<int:extension_id>/withdraw",
+        BookingExtensionWithdrawView.as_view(),
+        name="booking-extension-withdraw-no-slash",
     ),
 ]

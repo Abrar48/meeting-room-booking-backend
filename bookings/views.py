@@ -2,13 +2,21 @@ from datetime import datetime, time, timedelta
 from datetime import timezone as dt_timezone
 
 from django.db import transaction
+from django.utils import timezone
 from django.utils.dateparse import parse_date
 from rest_framework import status
 from rest_framework.permissions import AllowAny
 from rest_framework.views import APIView
 
+from accounts.models import User
 from accounts.ownership import requireSameTeamOrAdmin
 from accounts.permissions import requireAdmin, requireAuth
+from bookings.expiration_services import (
+    DHAKA_TZ,
+    BookingRuleError,
+    expire_overdue_pending_bookings,
+    reschedule_and_approve_pending_booking,
+)
 from bookings.locks import acquire_booking_schedule_lock
 from bookings.models import Booking, BookingAuditLog
 from bookings.notifications import (
@@ -22,6 +30,7 @@ from bookings.serializers import (
     AdminBookingListSerializer,
     AdminCancelSerializer,
     AdminDecisionSerializer,
+    AdminPendingRescheduleSerializer,
     BookingCreateSerializer,
     BookingDetailSerializer,
     get_schedule_serializer_class,
@@ -81,19 +90,32 @@ class ScheduleListView(APIView):
                 status_code=status.HTTP_400_BAD_REQUEST,
             )
 
+        range_tz = (
+            DHAKA_TZ
+            if request.query_params.get("tz") == "Asia/Dhaka"
+            else dt_timezone.utc
+        )
         range_start = datetime.combine(
             start_date,
             time.min,
-            tzinfo=dt_timezone.utc,
-        )
+            tzinfo=range_tz,
+        ).astimezone(dt_timezone.utc)
         range_end = datetime.combine(
             end_date + timedelta(days=1),
             time.min,
-            tzinfo=dt_timezone.utc,
+            tzinfo=range_tz,
+        ).astimezone(dt_timezone.utc)
+
+        now_utc = timezone.now()
+        include_own_team = (
+            request.query_params.get("include_own_team", "").lower() == "true"
         )
+        if include_own_team and getattr(request.user, "is_authenticated", False):
+            expire_overdue_pending_bookings(now=now_utc)
 
         confirmed_bookings = (
             Booking.objects.select_related("team", "requester")
+            .prefetch_related("extension_requests")
             .filter(
                 status=Booking.Status.APPROVED,
                 start_time__lt=range_end,
@@ -106,17 +128,45 @@ class ScheduleListView(APIView):
         serialized_bookings = serializer_class(
             confirmed_bookings,
             many=True,
+            context={"now": now_utc},
         ).data
+
+        response_payload = {
+            "server_time": now_utc.isoformat(),
+            "start_date": start_date.isoformat(),
+            "end_date": end_date.isoformat(),
+            "count": len(serialized_bookings),
+            "bookings": serialized_bookings,
+        }
+
+        if (
+            include_own_team
+            and getattr(request.user, "is_authenticated", False)
+            and getattr(request.user, "is_active", False)
+            and getattr(request.user, "role", None) == User.Role.TEAM_MEMBER
+            and getattr(request.user, "team_id", None) is not None
+        ):
+            own_requests = (
+                Booking.objects.select_related("team", "requester")
+                .prefetch_related("extension_requests")
+                .filter(
+                    team_id=request.user.team_id,
+                    start_time__lt=range_end,
+                    end_time__gt=range_start,
+                )
+                .exclude(status=Booking.Status.APPROVED)
+                .order_by("start_time")
+            )
+            response_payload["own_team_requests"] = BookingDetailSerializer(
+                own_requests,
+                many=True,
+                context={"now": now_utc},
+            ).data
 
         return api_response(
             status_text="success",
             message="Confirmed room schedule retrieved successfully.",
-            data={
-                "start_date": start_date.isoformat(),
-                "end_date": end_date.isoformat(),
-                "count": len(serialized_bookings),
-                "bookings": serialized_bookings,
-            },
+            data=response_payload,
             status_code=status.HTTP_200_OK,
         )
 
@@ -176,6 +226,8 @@ class BookingListCreateView(APIView):
                 purpose=validated["purpose"].strip(),
                 start_time=start_utc,
                 end_time=end_utc,
+                original_start_time=start_utc,
+                original_end_time=end_utc,
                 status=Booking.Status.PENDING,
                 notes=validated.get("notes", ""),
             )
@@ -211,8 +263,11 @@ class MyTeamRequestsView(APIView):
 
         requireSameTeamOrAdmin(user, user.team_id)
 
+        expire_overdue_pending_bookings()
+
         queryset = (
             Booking.objects.select_related("team", "requester")
+            .prefetch_related("extension_requests")
             .filter(team=user.team)
             .order_by("-created_at")
         )
@@ -233,15 +288,18 @@ class MyTeamRequestsView(APIView):
                 )
             queryset = queryset.filter(status=status_upper)
 
+        now_utc = timezone.now()
         serialized_requests = BookingDetailSerializer(
             queryset,
             many=True,
+            context={"now": now_utc},
         ).data
 
         return api_response(
             status_text="success",
             message="Team booking requests retrieved successfully.",
             data={
+                "server_time": now_utc.isoformat(),
                 "team_id": user.team.id,
                 "team_name": user.team.name,
                 "count": len(serialized_requests),
@@ -259,8 +317,12 @@ class CancelOwnPendingBookingView(APIView):
 
     permission_classes = [requireAuth]
 
-    @transaction.atomic
     def patch(self, request, booking_id: int):
+        expire_overdue_pending_bookings()
+        with transaction.atomic():
+            return self._execute_cancel(request, booking_id)
+
+    def _execute_cancel(self, request, booking_id: int):
         booking = (
             Booking.objects.select_for_update()
             .select_related("team", "requester")
@@ -284,6 +346,14 @@ class CancelOwnPendingBookingView(APIView):
                 message="You are only allowed to cancel your own booking requests.",
                 data={},
                 status_code=status.HTTP_403_FORBIDDEN,
+            )
+
+        if booking.status == Booking.Status.EXPIRED:
+            return api_response(
+                status_text="error",
+                message="Expired booking requests cannot be cancelled.",
+                data={},
+                status_code=status.HTTP_409_CONFLICT,
             )
 
         if booking.status != Booking.Status.PENDING:
@@ -319,6 +389,7 @@ class AdminBookingListView(APIView):
     permission_classes = [requireAdmin]
 
     def get(self, request):
+        expire_overdue_pending_bookings()
         queryset = (
             Booking.objects.select_related("team", "requester")
             .order_by("-created_at")
@@ -427,8 +498,12 @@ class AdminApproveBookingView(APIView):
 
     permission_classes = [requireAdmin]
 
-    @transaction.atomic
     def patch(self, request, booking_id: int):
+        expire_overdue_pending_bookings()
+        with transaction.atomic():
+            return self._execute_approve(request, booking_id)
+
+    def _execute_approve(self, request, booking_id: int):
         acquire_booking_schedule_lock()
 
         serializer = AdminDecisionSerializer(data=request.data)
@@ -455,6 +530,14 @@ class AdminApproveBookingView(APIView):
                 status_code=status.HTTP_404_NOT_FOUND,
             )
 
+        if booking.status == Booking.Status.EXPIRED:
+            return api_response(
+                status_text="error",
+                message="Expired booking requests cannot be approved.",
+                data={},
+                status_code=status.HTTP_409_CONFLICT,
+            )
+
         if booking.status != Booking.Status.PENDING:
             return api_response(
                 status_text="error",
@@ -464,6 +547,17 @@ class AdminApproveBookingView(APIView):
                 ),
                 data={},
                 status_code=status.HTTP_400_BAD_REQUEST,
+            )
+
+        if booking.start_time <= timezone.now():
+            return api_response(
+                status_text="error",
+                message=(
+                    "The requested meeting start time has passed. "
+                    "Use Reschedule & Approve to assign a future time slot on the same day."
+                ),
+                data={},
+                status_code=status.HTTP_409_CONFLICT,
             )
 
         if has_overlapping_booking(
@@ -524,8 +618,12 @@ class AdminRejectBookingView(APIView):
 
     permission_classes = [requireAdmin]
 
-    @transaction.atomic
     def patch(self, request, booking_id: int):
+        expire_overdue_pending_bookings()
+        with transaction.atomic():
+            return self._execute_reject(request, booking_id)
+
+    def _execute_reject(self, request, booking_id: int):
         serializer = AdminDecisionSerializer(data=request.data)
         if not serializer.is_valid():
             return api_response(
@@ -548,6 +646,14 @@ class AdminRejectBookingView(APIView):
                 message="Booking request not found.",
                 data={},
                 status_code=status.HTTP_404_NOT_FOUND,
+            )
+
+        if booking.status == Booking.Status.EXPIRED:
+            return api_response(
+                status_text="error",
+                message="Expired booking requests cannot be rejected.",
+                data={},
+                status_code=status.HTTP_409_CONFLICT,
             )
 
         if booking.status != Booking.Status.PENDING:
@@ -603,8 +709,12 @@ class AdminCancelBookingView(APIView):
 
     permission_classes = [requireAdmin]
 
-    @transaction.atomic
     def patch(self, request, booking_id: int):
+        expire_overdue_pending_bookings()
+        with transaction.atomic():
+            return self._execute_approve(request, booking_id)
+
+    def _execute_approve(self, request, booking_id: int):
         acquire_booking_schedule_lock()
 
         serializer = AdminCancelSerializer(data=request.data)
@@ -673,5 +783,50 @@ class AdminCancelBookingView(APIView):
                 "The slot is now available."
             ),
             data={"booking": response_data},
+            status_code=status.HTTP_200_OK,
+        )
+
+
+class AdminRescheduleApproveBookingView(APIView):
+    """
+    POST /api/admin/bookings/<id>/reschedule-approve/
+    Reschedule a same-day PENDING booking to a future available slot on the
+    same Asia/Dhaka calendar day and approve it atomically.
+    """
+
+    permission_classes = [requireAdmin]
+
+    def post(self, request, booking_id: int):
+        serializer = AdminPendingRescheduleSerializer(data=request.data)
+        if not serializer.is_valid():
+            return api_response(
+                status_text="error",
+                message="Validation failed.",
+                data=serializer.errors,
+                status_code=status.HTTP_400_BAD_REQUEST,
+            )
+
+        validated = serializer.validated_data
+        try:
+            booking = reschedule_and_approve_pending_booking(
+                booking_id=booking_id,
+                admin_user=request.user,
+                new_start_time=validated["new_start_time"],
+                new_end_time=validated["new_end_time"],
+                reason=validated["reason"],
+                decision_note=validated.get("decision_note", ""),
+            )
+        except BookingRuleError as exc:
+            return api_response(
+                status_text="error",
+                message=exc.detail,
+                data={},
+                status_code=exc.status_code,
+            )
+
+        return api_response(
+            status_text="success",
+            message="Booking rescheduled and approved successfully.",
+            data={"booking": AdminBookingListSerializer(booking).data},
             status_code=status.HTTP_200_OK,
         )

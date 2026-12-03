@@ -1,12 +1,90 @@
+from django.utils import timezone
 from rest_framework import serializers
 
 from accounts.models import User
-from bookings.models import Booking
+from bookings.lifecycle_services import get_booking_lifecycle_state
+from bookings.models import Booking, MeetingExtensionRequest
+
+
+def _get_pending_extension(booking: Booking):
+    prefetched = getattr(booking, "_prefetched_objects_cache", {})
+    if "extension_requests" in prefetched:
+        for ext in prefetched["extension_requests"]:
+            if ext.status == MeetingExtensionRequest.Status.PENDING:
+                return ext
+        return None
+    return (
+        booking.extension_requests.filter(
+            status=MeetingExtensionRequest.Status.PENDING
+        )
+        .order_by("-created_at", "-id")
+        .first()
+    )
+
+
+def _get_latest_extension(booking: Booking):
+    prefetched = getattr(booking, "_prefetched_objects_cache", {})
+    if "extension_requests" in prefetched:
+        items = list(prefetched["extension_requests"])
+        if not items:
+            return None
+        items.sort(key=lambda x: (x.created_at, x.id), reverse=True)
+        return items[0]
+    return booking.extension_requests.order_by("-created_at", "-id").first()
+
+
+class MeetingExtensionSerializer(serializers.ModelSerializer):
+    requested_by_id = serializers.IntegerField(
+        source="requester.id",
+        read_only=True,
+    )
+    requested_by_username = serializers.CharField(
+        source="requester.username",
+        read_only=True,
+    )
+    decided_by_id = serializers.IntegerField(
+        source="decided_by.id",
+        read_only=True,
+        allow_null=True,
+    )
+    decided_by_username = serializers.CharField(
+        source="decided_by.username",
+        read_only=True,
+        allow_null=True,
+    )
+    auto_approved = serializers.SerializerMethodField()
+
+    class Meta:
+        model = MeetingExtensionRequest
+        fields = (
+            "id",
+            "booking_id",
+            "requested_by_id",
+            "requested_by_username",
+            "requested_minutes",
+            "note",
+            "status",
+            "approval_mode",
+            "auto_approved",
+            "previous_end_time",
+            "proposed_end_time",
+            "decided_by_id",
+            "decided_by_username",
+            "decision_note",
+            "decided_at",
+            "created_at",
+            "updated_at",
+        )
+
+    def get_auto_approved(self, obj: MeetingExtensionRequest) -> bool:
+        return obj.approval_mode == MeetingExtensionRequest.ApprovalMode.AUTO
 
 
 class PublicScheduleBookingSerializer(serializers.ModelSerializer):
     team_id = serializers.IntegerField(source="team.id", read_only=True)
     team_name = serializers.CharField(source="team.name", read_only=True)
+    lifecycle_state = serializers.SerializerMethodField()
+    has_pending_extension = serializers.SerializerMethodField()
 
     class Meta:
         model = Booking
@@ -17,8 +95,23 @@ class PublicScheduleBookingSerializer(serializers.ModelSerializer):
             "purpose",
             "start_time",
             "end_time",
+            "original_start_time",
+            "original_end_time",
+            "actual_start_time",
+            "actual_finish_time",
+            "released_early",
+            "cumulative_extension_minutes",
+            "rescheduled_count",
+            "lifecycle_state",
+            "has_pending_extension",
             "status",
         )
+
+    def get_lifecycle_state(self, obj: Booking) -> str:
+        return get_booking_lifecycle_state(obj, now=self.context.get("now") or timezone.now())
+
+    def get_has_pending_extension(self, obj: Booking) -> bool:
+        return _get_pending_extension(obj) is not None
 
 
 class AdminScheduleBookingSerializer(PublicScheduleBookingSerializer):
@@ -75,6 +168,9 @@ class BookingDetailSerializer(serializers.ModelSerializer):
         source="requester.username",
         read_only=True,
     )
+    lifecycle_state = serializers.SerializerMethodField()
+    pending_extension = serializers.SerializerMethodField()
+    latest_extension = serializers.SerializerMethodField()
 
     class Meta:
         model = Booking
@@ -87,6 +183,17 @@ class BookingDetailSerializer(serializers.ModelSerializer):
             "purpose",
             "start_time",
             "end_time",
+            "original_start_time",
+            "original_end_time",
+            "actual_start_time",
+            "actual_finish_time",
+            "released_early",
+            "cumulative_extension_minutes",
+            "rescheduled_count",
+            "lifecycle_state",
+            "pending_extension",
+            "latest_extension",
+            "expired_at",
             "status",
             "notes",
             "decision_note",
@@ -94,11 +201,28 @@ class BookingDetailSerializer(serializers.ModelSerializer):
             "updated_at",
         ]
 
+    def get_lifecycle_state(self, obj: Booking) -> str:
+        return get_booking_lifecycle_state(obj, now=self.context.get("now") or timezone.now())
+
+    def get_pending_extension(self, obj: Booking):
+        ext = _get_pending_extension(obj)
+        if ext is None:
+            return None
+        return MeetingExtensionSerializer(ext).data
+
+    def get_latest_extension(self, obj: Booking):
+        ext = _get_latest_extension(obj)
+        if ext is None:
+            return None
+        return MeetingExtensionSerializer(ext).data
+
 
 class AdminBookingListSerializer(serializers.ModelSerializer):
     team_id = serializers.IntegerField(source="team.id", read_only=True)
     team_name = serializers.CharField(source="team.name", read_only=True)
     requester = serializers.SerializerMethodField()
+    lifecycle_state = serializers.SerializerMethodField()
+    pending_extension = serializers.SerializerMethodField()
 
     class Meta:
         model = Booking
@@ -110,6 +234,16 @@ class AdminBookingListSerializer(serializers.ModelSerializer):
             "purpose",
             "start_time",
             "end_time",
+            "original_start_time",
+            "original_end_time",
+            "actual_start_time",
+            "actual_finish_time",
+            "released_early",
+            "cumulative_extension_minutes",
+            "rescheduled_count",
+            "lifecycle_state",
+            "pending_extension",
+            "expired_at",
             "status",
             "notes",
             "decision_note",
@@ -125,6 +259,15 @@ class AdminBookingListSerializer(serializers.ModelSerializer):
             "first_name": obj.requester.first_name,
             "last_name": obj.requester.last_name,
         }
+
+    def get_lifecycle_state(self, obj: Booking) -> str:
+        return get_booking_lifecycle_state(obj, now=self.context.get("now") or timezone.now())
+
+    def get_pending_extension(self, obj: Booking):
+        ext = _get_pending_extension(obj)
+        if ext is None:
+            return None
+        return MeetingExtensionSerializer(ext).data
 
 
 class AdminDecisionSerializer(serializers.Serializer):
@@ -153,3 +296,113 @@ class AdminReassignSerializer(serializers.Serializer):
         allow_blank=True,
         default="",
     )
+
+
+class AdminPendingRescheduleSerializer(serializers.Serializer):
+    new_start_time = serializers.DateTimeField(required=True)
+    new_end_time = serializers.DateTimeField(required=True)
+    reason = serializers.CharField(
+        allow_blank=False,
+        trim_whitespace=True,
+        max_length=500,
+    )
+    decision_note = serializers.CharField(
+        required=False,
+        allow_blank=True,
+        default="",
+        max_length=500,
+    )
+
+
+class MeetingExtensionCreateSerializer(serializers.Serializer):
+    requested_minutes = serializers.IntegerField(min_value=1, max_value=120)
+    note = serializers.CharField(
+        required=False,
+        allow_blank=True,
+        default="",
+        max_length=500,
+    )
+
+
+class MeetingExtensionModifySerializer(serializers.Serializer):
+    requested_minutes = serializers.IntegerField(min_value=1, max_value=120)
+    note = serializers.CharField(
+        required=False,
+        allow_blank=True,
+        max_length=500,
+    )
+
+
+class AdminExtensionApproveSerializer(serializers.Serializer):
+    decision_note = serializers.CharField(
+        required=False,
+        allow_blank=True,
+        default="",
+        max_length=500,
+    )
+    preview_hash = serializers.CharField(
+        required=False,
+        allow_blank=True,
+        allow_null=True,
+        default=None,
+        max_length=128,
+    )
+
+
+class AdminExtensionRejectSerializer(serializers.Serializer):
+    decision_note = serializers.CharField(
+        allow_blank=False,
+        trim_whitespace=True,
+        max_length=500,
+    )
+
+
+class AdminExtensionRequestSerializer(serializers.ModelSerializer):
+    booking = AdminBookingListSerializer(read_only=True)
+    requested_by = serializers.SerializerMethodField()
+    decided_by = serializers.SerializerMethodField()
+    auto_approved = serializers.SerializerMethodField()
+
+    class Meta:
+        model = MeetingExtensionRequest
+        fields = (
+            "id",
+            "booking_id",
+            "booking",
+            "requested_by",
+            "requested_minutes",
+            "note",
+            "status",
+            "approval_mode",
+            "auto_approved",
+            "previous_end_time",
+            "proposed_end_time",
+            "decided_by",
+            "decision_note",
+            "decided_at",
+            "created_at",
+            "updated_at",
+        )
+
+    def get_auto_approved(self, obj: MeetingExtensionRequest) -> bool:
+        return obj.approval_mode == MeetingExtensionRequest.ApprovalMode.AUTO
+
+    def get_requested_by(self, obj: MeetingExtensionRequest):
+        user = obj.requester
+        return {
+            "id": user.id,
+            "username": user.username,
+            "first_name": user.first_name,
+            "last_name": user.last_name,
+        }
+
+    def get_decided_by(self, obj: MeetingExtensionRequest):
+        user = obj.decided_by
+        if user is None:
+            return None
+        return {
+            "id": user.id,
+            "username": user.username,
+            "first_name": user.first_name,
+            "last_name": user.last_name,
+        }

@@ -3,6 +3,7 @@ from rest_framework import status
 from rest_framework.views import APIView
 
 from accounts.permissions import requireAdmin
+from bookings.expiration_services import expire_overdue_pending_bookings
 from bookings.locks import acquire_booking_schedule_lock
 from bookings.models import Booking, BookingAuditLog
 from bookings.notifications import notify_booking_reassigned
@@ -21,8 +22,12 @@ class AdminReassignBookingView(APIView):
 
     permission_classes = [requireAdmin]
 
-    @transaction.atomic
     def post(self, request, booking_id: int):
+        expire_overdue_pending_bookings()
+        with transaction.atomic():
+            return self._execute_reassign(request, booking_id)
+
+    def _execute_reassign(self, request, booking_id: int):
         acquire_booking_schedule_lock()
 
         serializer = AdminReassignSerializer(data=request.data)

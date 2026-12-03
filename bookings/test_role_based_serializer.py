@@ -94,6 +94,15 @@ class RoleBasedSerializerIntegrationTests(APITestCase):
         "purpose",
         "start_time",
         "end_time",
+        "original_start_time",
+        "original_end_time",
+        "actual_start_time",
+        "actual_finish_time",
+        "released_early",
+        "cumulative_extension_minutes",
+        "rescheduled_count",
+        "lifecycle_state",
+        "has_pending_extension",
         "status",
     }
 
@@ -109,6 +118,7 @@ class RoleBasedSerializerIntegrationTests(APITestCase):
         "decision_note",
         "admin_notes",
         "internal_notes",
+        "pending_extension",
     }
 
     ADMIN_FIELDS = PUBLIC_FIELDS | {

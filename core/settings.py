@@ -179,6 +179,21 @@ AUTH_PASSWORD_CHANGE_WINDOW_SECONDS = int(
     os.getenv('AUTH_PASSWORD_CHANGE_WINDOW_SECONDS', '900'),
 )
 
+# Meeting lifecycle, extension, and rescheduling policies
+MEETING_EXTENSION_PRESETS = [5, 10, 15, 20, 30]
+MEETING_MAX_CUMULATIVE_EXTENSION_MINUTES = int(
+    os.getenv('MEETING_MAX_CUMULATIVE_EXTENSION_MINUTES', '30'),
+)
+MEETING_MAX_RESCHEDULE_DELAY_MINUTES = int(
+    os.getenv('MEETING_MAX_RESCHEDULE_DELAY_MINUTES', '30'),
+)
+MEETING_ENDING_SOON_MINUTES = int(
+    os.getenv('MEETING_ENDING_SOON_MINUTES', '10'),
+)
+MEETING_RESCHEDULE_SAME_LOCAL_DAY = (
+    os.getenv('MEETING_RESCHEDULE_SAME_LOCAL_DAY', 'True').lower() == 'true'
+)
+
 
 # Email
 # https://docs.djangoproject.com/en/6.1/topics/email/#topic-email-configuration
