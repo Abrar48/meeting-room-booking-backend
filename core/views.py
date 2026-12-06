@@ -12,10 +12,10 @@ def health_check(request):
     try:
         connection.ensure_connection()
         db_status = "connected"
-    except Exception as e:
+    except Exception:
         return api_response(
             status_text="error",
-            message=f"Database connection failed: {str(e)}",
+            message="Database connection failed.",
             data={},
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
         )
