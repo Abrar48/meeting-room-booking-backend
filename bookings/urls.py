@@ -8,6 +8,12 @@ from bookings.lifecycle_views import (
     FinishMeetingView,
     StartMeetingView,
 )
+from bookings.reschedule_views import (
+    BookingRescheduleAvailabilityView,
+    BookingRescheduleRequestListCreateView,
+    BookingRescheduleRequestModifyView,
+    BookingRescheduleRequestWithdrawView,
+)
 from bookings.views import (
     BookingListCreateView,
     CancelOwnPendingBookingView,
@@ -82,5 +88,45 @@ urlpatterns = [
         "<int:booking_id>/extensions/<int:extension_id>/withdraw",
         BookingExtensionWithdrawView.as_view(),
         name="booking-extension-withdraw-no-slash",
+    ),
+    path(
+        "<int:booking_id>/reschedule-availability/",
+        BookingRescheduleAvailabilityView.as_view(),
+        name="booking-reschedule-availability",
+    ),
+    path(
+        "<int:booking_id>/reschedule-availability",
+        BookingRescheduleAvailabilityView.as_view(),
+        name="booking-reschedule-availability-no-slash",
+    ),
+    path(
+        "<int:booking_id>/reschedule-requests/",
+        BookingRescheduleRequestListCreateView.as_view(),
+        name="booking-reschedule-requests",
+    ),
+    path(
+        "<int:booking_id>/reschedule-requests",
+        BookingRescheduleRequestListCreateView.as_view(),
+        name="booking-reschedule-requests-no-slash",
+    ),
+    path(
+        "<int:booking_id>/reschedule-requests/<int:request_id>/",
+        BookingRescheduleRequestModifyView.as_view(),
+        name="booking-reschedule-request-modify",
+    ),
+    path(
+        "<int:booking_id>/reschedule-requests/<int:request_id>",
+        BookingRescheduleRequestModifyView.as_view(),
+        name="booking-reschedule-request-modify-no-slash",
+    ),
+    path(
+        "<int:booking_id>/reschedule-requests/<int:request_id>/withdraw/",
+        BookingRescheduleRequestWithdrawView.as_view(),
+        name="booking-reschedule-request-withdraw",
+    ),
+    path(
+        "<int:booking_id>/reschedule-requests/<int:request_id>/withdraw",
+        BookingRescheduleRequestWithdrawView.as_view(),
+        name="booking-reschedule-request-withdraw-no-slash",
     ),
 ]

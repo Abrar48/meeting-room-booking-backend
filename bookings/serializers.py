@@ -3,7 +3,11 @@ from rest_framework import serializers
 
 from accounts.models import User
 from bookings.lifecycle_services import get_booking_lifecycle_state
-from bookings.models import Booking, MeetingExtensionRequest
+from bookings.models import (
+    Booking,
+    MeetingExtensionRequest,
+    MeetingRescheduleRequest,
+)
 
 
 def _get_pending_extension(booking: Booking):
@@ -31,6 +35,71 @@ def _get_latest_extension(booking: Booking):
         items.sort(key=lambda x: (x.created_at, x.id), reverse=True)
         return items[0]
     return booking.extension_requests.order_by("-created_at", "-id").first()
+
+
+def _get_pending_reschedule(booking: Booking):
+    prefetched = getattr(booking, "_prefetched_objects_cache", {})
+    if "reschedule_requests" in prefetched:
+        for req in prefetched["reschedule_requests"]:
+            if req.status == MeetingRescheduleRequest.Status.PENDING:
+                return req
+        return None
+    return (
+        booking.reschedule_requests.filter(
+            status=MeetingRescheduleRequest.Status.PENDING
+        )
+        .order_by("-created_at", "-id")
+        .first()
+    )
+
+
+def _get_latest_reschedule(booking: Booking):
+    prefetched = getattr(booking, "_prefetched_objects_cache", {})
+    if "reschedule_requests" in prefetched:
+        items = list(prefetched["reschedule_requests"])
+        if not items:
+            return None
+        items.sort(key=lambda x: (x.created_at, x.id), reverse=True)
+        return items[0]
+    return booking.reschedule_requests.order_by("-created_at", "-id").first()
+
+
+class MeetingRescheduleRequestSerializer(serializers.ModelSerializer):
+    requested_by_id = serializers.IntegerField(source="requester.id", read_only=True)
+    requested_by_username = serializers.CharField(
+        source="requester.username", read_only=True
+    )
+    decided_by_id = serializers.IntegerField(
+        source="decided_by.id", read_only=True, allow_null=True
+    )
+    decided_by_username = serializers.CharField(
+        source="decided_by.username", read_only=True, allow_null=True
+    )
+
+    class Meta:
+        model = MeetingRescheduleRequest
+        fields = (
+            "id",
+            "booking_id",
+            "requested_by_id",
+            "requested_by_username",
+            "original_start_time",
+            "original_end_time",
+            "requested_start_time",
+            "requested_end_time",
+            "reason",
+            "priority_requested",
+            "version",
+            "status",
+            "approved_start_time",
+            "approved_end_time",
+            "decided_by_id",
+            "decided_by_username",
+            "decision_note",
+            "decided_at",
+            "created_at",
+            "updated_at",
+        )
 
 
 class MeetingExtensionSerializer(serializers.ModelSerializer):
@@ -171,6 +240,8 @@ class BookingDetailSerializer(serializers.ModelSerializer):
     lifecycle_state = serializers.SerializerMethodField()
     pending_extension = serializers.SerializerMethodField()
     latest_extension = serializers.SerializerMethodField()
+    pending_reschedule = serializers.SerializerMethodField()
+    latest_reschedule = serializers.SerializerMethodField()
 
     class Meta:
         model = Booking
@@ -193,6 +264,8 @@ class BookingDetailSerializer(serializers.ModelSerializer):
             "lifecycle_state",
             "pending_extension",
             "latest_extension",
+            "pending_reschedule",
+            "latest_reschedule",
             "expired_at",
             "status",
             "notes",
@@ -216,6 +289,18 @@ class BookingDetailSerializer(serializers.ModelSerializer):
             return None
         return MeetingExtensionSerializer(ext).data
 
+    def get_pending_reschedule(self, obj: Booking):
+        req = _get_pending_reschedule(obj)
+        if req is None:
+            return None
+        return MeetingRescheduleRequestSerializer(req).data
+
+    def get_latest_reschedule(self, obj: Booking):
+        req = _get_latest_reschedule(obj)
+        if req is None:
+            return None
+        return MeetingRescheduleRequestSerializer(req).data
+
 
 class AdminBookingListSerializer(serializers.ModelSerializer):
     team_id = serializers.IntegerField(source="team.id", read_only=True)
@@ -223,6 +308,7 @@ class AdminBookingListSerializer(serializers.ModelSerializer):
     requester = serializers.SerializerMethodField()
     lifecycle_state = serializers.SerializerMethodField()
     pending_extension = serializers.SerializerMethodField()
+    pending_reschedule = serializers.SerializerMethodField()
 
     class Meta:
         model = Booking
@@ -243,6 +329,7 @@ class AdminBookingListSerializer(serializers.ModelSerializer):
             "rescheduled_count",
             "lifecycle_state",
             "pending_extension",
+            "pending_reschedule",
             "expired_at",
             "status",
             "notes",
@@ -268,6 +355,12 @@ class AdminBookingListSerializer(serializers.ModelSerializer):
         if ext is None:
             return None
         return MeetingExtensionSerializer(ext).data
+
+    def get_pending_reschedule(self, obj: Booking):
+        req = _get_pending_reschedule(obj)
+        if req is None:
+            return None
+        return MeetingRescheduleRequestSerializer(req).data
 
 
 class AdminDecisionSerializer(serializers.Serializer):
@@ -397,6 +490,179 @@ class AdminExtensionRequestSerializer(serializers.ModelSerializer):
         }
 
     def get_decided_by(self, obj: MeetingExtensionRequest):
+        user = obj.decided_by
+        if user is None:
+            return None
+        return {
+            "id": user.id,
+            "username": user.username,
+            "first_name": user.first_name,
+            "last_name": user.last_name,
+        }
+
+
+class RescheduleAvailabilitySerializer(serializers.Serializer):
+    start_time = serializers.DateTimeField(required=True)
+    end_time = serializers.DateTimeField(required=True)
+
+
+class RescheduleRequestCreateSerializer(serializers.Serializer):
+    requested_start_time = serializers.DateTimeField(required=True)
+    requested_end_time = serializers.DateTimeField(required=True)
+    reason = serializers.CharField(
+        allow_blank=False,
+        trim_whitespace=True,
+        max_length=500,
+    )
+    priority_requested = serializers.BooleanField(required=False, default=False)
+
+
+class RescheduleRequestModifySerializer(serializers.Serializer):
+    requested_start_time = serializers.DateTimeField(required=True)
+    requested_end_time = serializers.DateTimeField(required=True)
+    reason = serializers.CharField(
+        required=False,
+        allow_blank=False,
+        trim_whitespace=True,
+        max_length=500,
+    )
+    priority_requested = serializers.BooleanField(required=False)
+
+
+class ConflictResolutionItemSerializer(serializers.Serializer):
+    booking_id = serializers.IntegerField(min_value=1)
+    action = serializers.ChoiceField(choices=["SHIFT", "CANCEL", "POSTPONE"])
+    new_start_time = serializers.DateTimeField(required=False, allow_null=True)
+    new_end_time = serializers.DateTimeField(required=False, allow_null=True)
+    reason = serializers.CharField(
+        required=False,
+        allow_blank=True,
+        default="",
+        max_length=500,
+    )
+
+
+class AdminReschedulePreviewSerializer(serializers.Serializer):
+    target_start_time = serializers.DateTimeField(required=False, allow_null=True)
+    target_end_time = serializers.DateTimeField(required=False, allow_null=True)
+
+
+class AdminRescheduleApproveSerializer(serializers.Serializer):
+    target_start_time = serializers.DateTimeField(required=False, allow_null=True)
+    target_end_time = serializers.DateTimeField(required=False, allow_null=True)
+    reason = serializers.CharField(
+        required=False,
+        allow_blank=True,
+        default="",
+        max_length=500,
+    )
+    preview_hash = serializers.CharField(
+        required=False,
+        allow_blank=True,
+        allow_null=True,
+        default=None,
+        max_length=128,
+    )
+    expected_version = serializers.IntegerField(
+        required=False,
+        allow_null=True,
+        default=None,
+        min_value=1,
+    )
+    resolutions = ConflictResolutionItemSerializer(
+        many=True,
+        required=False,
+        default=list,
+    )
+
+
+class AdminRescheduleRejectSerializer(serializers.Serializer):
+    decision_note = serializers.CharField(
+        allow_blank=False,
+        trim_whitespace=True,
+        max_length=500,
+    )
+
+
+class AdminDirectRescheduleSerializer(serializers.Serializer):
+    target_start_time = serializers.DateTimeField(required=True)
+    target_end_time = serializers.DateTimeField(required=True)
+    reason = serializers.CharField(
+        allow_blank=False,
+        trim_whitespace=True,
+        max_length=500,
+    )
+    preview_hash = serializers.CharField(
+        required=False,
+        allow_blank=True,
+        allow_null=True,
+        default=None,
+        max_length=128,
+    )
+    resolutions = ConflictResolutionItemSerializer(
+        many=True,
+        required=False,
+        default=list,
+    )
+
+
+class AdminAssignSlotSerializer(serializers.Serializer):
+    new_start_time = serializers.DateTimeField(required=True)
+    new_end_time = serializers.DateTimeField(required=True)
+    reason = serializers.CharField(
+        allow_blank=False,
+        trim_whitespace=True,
+        max_length=500,
+    )
+
+
+class AdminCancelAwaitingSerializer(serializers.Serializer):
+    reason = serializers.CharField(
+        allow_blank=False,
+        trim_whitespace=True,
+        max_length=500,
+    )
+
+
+class AdminRescheduleRequestSerializer(serializers.ModelSerializer):
+    booking = AdminBookingListSerializer(read_only=True)
+    requested_by = serializers.SerializerMethodField()
+    decided_by = serializers.SerializerMethodField()
+
+    class Meta:
+        model = MeetingRescheduleRequest
+        fields = (
+            "id",
+            "booking_id",
+            "booking",
+            "requested_by",
+            "original_start_time",
+            "original_end_time",
+            "requested_start_time",
+            "requested_end_time",
+            "reason",
+            "priority_requested",
+            "version",
+            "status",
+            "approved_start_time",
+            "approved_end_time",
+            "decided_by",
+            "decision_note",
+            "decided_at",
+            "created_at",
+            "updated_at",
+        )
+
+    def get_requested_by(self, obj: MeetingRescheduleRequest):
+        user = obj.requester
+        return {
+            "id": user.id,
+            "username": user.username,
+            "first_name": user.first_name,
+            "last_name": user.last_name,
+        }
+
+    def get_decided_by(self, obj: MeetingRescheduleRequest):
         user = obj.decided_by
         if user is None:
             return None

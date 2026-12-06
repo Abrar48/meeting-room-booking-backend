@@ -354,6 +354,16 @@ def start_meeting(*, booking_id: int, actor: User, now=None) -> Booking:
     booking.actual_start_time = current_time
     booking.save(update_fields=["actual_start_time", "updated_at"])
 
+    from bookings.reschedule_services import supersede_pending_reschedules_for_booking
+
+    supersede_pending_reschedules_for_booking(
+        booking,
+        actor=actor,
+        reason="Closed because the meeting has already started.",
+        now=current_time,
+        expire=True,
+    )
+
     BookingAuditLog.objects.create(
         booking=booking,
         actor=actor,
@@ -421,6 +431,16 @@ def finish_meeting(*, booking_id: int, actor: User, now=None) -> Booking:
 
     booking.save(update_fields=update_fields)
     _expire_pending_extensions(booking, current_time)
+
+    from bookings.reschedule_services import supersede_pending_reschedules_for_booking
+
+    supersede_pending_reschedules_for_booking(
+        booking,
+        actor=actor,
+        reason="Closed because the meeting has finished.",
+        now=current_time,
+        expire=True,
+    )
 
     BookingAuditLog.objects.create(
         booking=booking,
@@ -836,6 +856,17 @@ def approve_extension_request(
     booking.save(
         update_fields=["end_time", "cumulative_extension_minutes", "updated_at"],
     )
+
+    from bookings.reschedule_services import supersede_pending_reschedules_for_booking
+
+    for s in impact.shifts:
+        supersede_pending_reschedules_for_booking(
+            s.booking,
+            actor=admin_user,
+            reason="Superseded because the meeting was shifted by an approved extension cascade.",
+            now=current_time,
+            expire=False,
+        )
 
     ext.status = MeetingExtensionRequest.Status.APPROVED
     ext.approval_mode = MeetingExtensionRequest.ApprovalMode.ADMIN

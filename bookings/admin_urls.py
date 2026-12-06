@@ -12,6 +12,16 @@ from bookings.lifecycle_views import (
     AdminExtensionRequestListView,
 )
 from bookings.reassign_views import AdminReassignBookingView
+from bookings.reschedule_views import (
+    AdminAssignSlotView,
+    AdminCancelAwaitingView,
+    AdminDirectReschedulePreviewView,
+    AdminDirectRescheduleView,
+    AdminRescheduleRequestApproveView,
+    AdminRescheduleRequestListView,
+    AdminRescheduleRequestPreviewView,
+    AdminRescheduleRequestRejectView,
+)
 from bookings.views import (
     AdminApproveBookingView,
     AdminBookingListView,
@@ -150,5 +160,85 @@ urlpatterns = [
         "extension-requests/<int:extension_id>/reject",
         AdminExtensionRejectView.as_view(),
         name="admin-extension-request-reject-no-slash",
+    ),
+    path(
+        "reschedule-requests/",
+        AdminRescheduleRequestListView.as_view(),
+        name="admin-reschedule-request-list",
+    ),
+    path(
+        "reschedule-requests",
+        AdminRescheduleRequestListView.as_view(),
+        name="admin-reschedule-request-list-no-slash",
+    ),
+    path(
+        "reschedule-requests/<int:request_id>/preview/",
+        AdminRescheduleRequestPreviewView.as_view(),
+        name="admin-reschedule-request-preview",
+    ),
+    path(
+        "reschedule-requests/<int:request_id>/preview",
+        AdminRescheduleRequestPreviewView.as_view(),
+        name="admin-reschedule-request-preview-no-slash",
+    ),
+    path(
+        "reschedule-requests/<int:request_id>/approve/",
+        AdminRescheduleRequestApproveView.as_view(),
+        name="admin-reschedule-request-approve",
+    ),
+    path(
+        "reschedule-requests/<int:request_id>/approve",
+        AdminRescheduleRequestApproveView.as_view(),
+        name="admin-reschedule-request-approve-no-slash",
+    ),
+    path(
+        "reschedule-requests/<int:request_id>/reject/",
+        AdminRescheduleRequestRejectView.as_view(),
+        name="admin-reschedule-request-reject",
+    ),
+    path(
+        "reschedule-requests/<int:request_id>/reject",
+        AdminRescheduleRequestRejectView.as_view(),
+        name="admin-reschedule-request-reject-no-slash",
+    ),
+    path(
+        "bookings/<int:booking_id>/direct-reschedule/preview/",
+        AdminDirectReschedulePreviewView.as_view(),
+        name="admin-booking-direct-reschedule-preview",
+    ),
+    path(
+        "bookings/<int:booking_id>/direct-reschedule/preview",
+        AdminDirectReschedulePreviewView.as_view(),
+        name="admin-booking-direct-reschedule-preview-no-slash",
+    ),
+    path(
+        "bookings/<int:booking_id>/direct-reschedule/",
+        AdminDirectRescheduleView.as_view(),
+        name="admin-booking-direct-reschedule",
+    ),
+    path(
+        "bookings/<int:booking_id>/direct-reschedule",
+        AdminDirectRescheduleView.as_view(),
+        name="admin-booking-direct-reschedule-no-slash",
+    ),
+    path(
+        "bookings/<int:booking_id>/assign-slot/",
+        AdminAssignSlotView.as_view(),
+        name="admin-booking-assign-slot",
+    ),
+    path(
+        "bookings/<int:booking_id>/assign-slot",
+        AdminAssignSlotView.as_view(),
+        name="admin-booking-assign-slot-no-slash",
+    ),
+    path(
+        "bookings/<int:booking_id>/cancel-awaiting/",
+        AdminCancelAwaitingView.as_view(),
+        name="admin-booking-cancel-awaiting",
+    ),
+    path(
+        "bookings/<int:booking_id>/cancel-awaiting",
+        AdminCancelAwaitingView.as_view(),
+        name="admin-booking-cancel-awaiting-no-slash",
     ),
 ]

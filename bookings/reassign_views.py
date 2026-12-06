@@ -123,6 +123,15 @@ class AdminReassignBookingView(APIView):
             update_fields=["status", "decision_note", "updated_at"]
         )
 
+        from bookings.reschedule_services import supersede_pending_reschedules_for_booking
+
+        supersede_pending_reschedules_for_booking(
+            source,
+            actor=request.user,
+            reason="Closed because the confirmed booking was cancelled via reassignment.",
+            expire=True,
+        )
+
         target.status = Booking.Status.APPROVED
 
         if decision_note:

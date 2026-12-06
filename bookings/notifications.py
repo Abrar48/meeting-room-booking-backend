@@ -2,7 +2,12 @@ from datetime import timedelta
 from datetime import timezone as dt_timezone
 
 from accounts.models import User
-from bookings.models import Booking, MeetingExtensionRequest, Notification
+from bookings.models import (
+    Booking,
+    MeetingExtensionRequest,
+    MeetingRescheduleRequest,
+    Notification,
+)
 
 DHAKA_TZ = dt_timezone(timedelta(hours=6))
 
@@ -344,3 +349,252 @@ def notify_pending_booking_rescheduled(
         for uid in unique_ids
     ]
     return Notification.objects.bulk_create(records)
+
+
+def _team_recipient_ids(booking: Booking) -> list[int]:
+    recipient_ids = list(
+        User.objects.filter(
+            team_id=booking.team_id,
+            is_active=True,
+        ).values_list("id", flat=True),
+    )
+    if booking.requester_id and booking.requester_id not in recipient_ids:
+        if User.objects.filter(id=booking.requester_id, is_active=True).exists():
+            recipient_ids.append(booking.requester_id)
+    return sorted(set(recipient_ids))
+
+
+def notify_reschedule_requested(res_req: MeetingRescheduleRequest) -> list[Notification]:
+    booking = res_req.booking
+    priority_tag = " [Priority Consideration Requested]" if res_req.priority_requested else ""
+    return _create_admin_notifications(
+        booking=booking,
+        notification_type=Notification.Type.RESCHEDULE_REQUESTED,
+        title=f"Reschedule requested{priority_tag}",
+        message=(
+            f'{booking.team.name} (@{res_req.requester.username}) requested to reschedule '
+            f'booking #{booking.id} ("{booking.purpose}") from '
+            f"{_fmt_dhaka(res_req.original_start_time)}–{_fmt_dhaka(res_req.original_end_time)} "
+            f"to {_fmt_dhaka(res_req.requested_start_time)}–"
+            f"{_fmt_dhaka(res_req.requested_end_time)}. "
+            f"Reason: {res_req.reason}"
+        ),
+    )
+
+
+def notify_reschedule_modified(res_req: MeetingRescheduleRequest) -> list[Notification]:
+    booking = res_req.booking
+    return _create_admin_notifications(
+        booking=booking,
+        notification_type=Notification.Type.RESCHEDULE_MODIFIED,
+        title="Reschedule request modified",
+        message=(
+            f'{booking.team.name} (@{res_req.requester.username}) updated reschedule request '
+            f'#{res_req.id} (v{res_req.version}) for booking #{booking.id} ("{booking.purpose}") '
+            f"to {_fmt_dhaka(res_req.requested_start_time)}–"
+            f"{_fmt_dhaka(res_req.requested_end_time)}. "
+            f"Reason: {res_req.reason}"
+        ),
+    )
+
+
+def notify_reschedule_withdrawn(res_req: MeetingRescheduleRequest) -> list[Notification]:
+    booking = res_req.booking
+    return _create_admin_notifications(
+        booking=booking,
+        notification_type=Notification.Type.RESCHEDULE_WITHDRAWN,
+        title="Reschedule request withdrawn",
+        message=(
+            f'{booking.team.name} (@{res_req.requester.username}) withdrew reschedule request '
+            f'#{res_req.id} for booking #{booking.id} ("{booking.purpose}").'
+        ),
+    )
+
+
+def notify_reschedule_approved(
+    res_req: MeetingRescheduleRequest,
+    *,
+    old_start,
+    old_end,
+) -> list[Notification]:
+    booking = res_req.booking
+    uids = _team_recipient_ids(booking)
+    if not uids:
+        return []
+    reason_text = res_req.decision_note.strip() or res_req.reason
+    message = (
+        f'Your reschedule request for booking #{booking.id} ("{booking.purpose}") was approved. '
+        f"Previous: {_fmt_dhaka(old_start)}–{_fmt_dhaka(old_end)}. "
+        f"New confirmed schedule: {_fmt_dhaka(booking.start_time)}–{_fmt_dhaka(booking.end_time)}. "
+        f"Note: {reason_text}"
+    )
+    return Notification.objects.bulk_create([
+        Notification(
+            recipient_id=uid,
+            booking=booking,
+            notification_type=Notification.Type.RESCHEDULE_APPROVED,
+            title="Reschedule request approved",
+            message=message,
+        )
+        for uid in uids
+    ])
+
+
+def notify_reschedule_rejected(res_req: MeetingRescheduleRequest) -> list[Notification]:
+    booking = res_req.booking
+    uids = _team_recipient_ids(booking)
+    if not uids:
+        return []
+    message = (
+        f'Your reschedule request for booking #{booking.id} ("{booking.purpose}") was rejected. '
+        f"Original schedule ({_fmt_dhaka(booking.start_time)}–{_fmt_dhaka(booking.end_time)}) "
+        f"remains confirmed. Reason: {res_req.decision_note}"
+    )
+    return Notification.objects.bulk_create([
+        Notification(
+            recipient_id=uid,
+            booking=booking,
+            notification_type=Notification.Type.RESCHEDULE_REJECTED,
+            title="Reschedule request rejected",
+            message=message,
+        )
+        for uid in uids
+    ])
+
+
+def notify_reschedule_closed(
+    res_req: MeetingRescheduleRequest,
+    *,
+    expired: bool,
+    reason: str,
+) -> Notification | None:
+    booking = res_req.booking
+    ntype = (
+        Notification.Type.RESCHEDULE_EXPIRED
+        if expired
+        else Notification.Type.RESCHEDULE_SUPERSEDED
+    )
+    title = (
+        "Reschedule request expired"
+        if expired
+        else "Reschedule request superseded"
+    )
+    return _create_user_notification(
+        recipient_id=res_req.requester_id,
+        booking=booking,
+        notification_type=ntype,
+        title=title,
+        message=(
+            f'Reschedule request #{res_req.id} for booking #{booking.id} ("{booking.purpose}") '
+            f"was closed. {reason}"
+        ),
+    )
+
+
+def notify_direct_rescheduled(
+    *,
+    booking: Booking,
+    old_start,
+    old_end,
+    reason: str,
+) -> list[Notification]:
+    uids = _team_recipient_ids(booking)
+    if not uids:
+        return []
+    message = (
+        f'Admin rescheduled your confirmed booking #{booking.id} ("{booking.purpose}") '
+        f"from {_fmt_dhaka(old_start)}–{_fmt_dhaka(old_end)} "
+        f"to {_fmt_dhaka(booking.start_time)}–{_fmt_dhaka(booking.end_time)}. "
+        f"Reason: {reason}"
+    )
+    return Notification.objects.bulk_create([
+        Notification(
+            recipient_id=uid,
+            booking=booking,
+            notification_type=Notification.Type.BOOKING_DIRECT_RESCHEDULED,
+            title="Confirmed meeting rescheduled by Admin",
+            message=message,
+        )
+        for uid in uids
+    ])
+
+
+def notify_conflict_cancelled(
+    *,
+    booking: Booking,
+    old_start,
+    old_end,
+    reason: str,
+) -> list[Notification]:
+    uids = _team_recipient_ids(booking)
+    if not uids:
+        return []
+    message = (
+        f'Confirmed booking #{booking.id} ("{booking.purpose}") scheduled for '
+        f"{_fmt_dhaka(old_start)}–{_fmt_dhaka(old_end)} was cancelled due to a priority "
+        f"scheduling conflict. Reason: {reason}"
+    )
+    return Notification.objects.bulk_create([
+        Notification(
+            recipient_id=uid,
+            booking=booking,
+            notification_type=Notification.Type.BOOKING_CANCELLED,
+            title="Confirmed meeting cancelled (priority conflict)",
+            message=message,
+        )
+        for uid in uids
+    ])
+
+
+def notify_conflict_postponed(
+    *,
+    booking: Booking,
+    old_start,
+    old_end,
+    reason: str,
+) -> list[Notification]:
+    uids = _team_recipient_ids(booking)
+    if not uids:
+        return []
+    message = (
+        f'Confirmed booking #{booking.id} ("{booking.purpose}") scheduled for '
+        f"{_fmt_dhaka(old_start)}–{_fmt_dhaka(old_end)} has been postponed and is awaiting "
+        f"a replacement schedule from Admin. Reason: {reason}"
+    )
+    return Notification.objects.bulk_create([
+        Notification(
+            recipient_id=uid,
+            booking=booking,
+            notification_type=Notification.Type.BOOKING_POSTPONED,
+            title="Meeting postponed (Awaiting Reschedule)",
+            message=message,
+        )
+        for uid in uids
+    ])
+
+
+def notify_awaiting_reschedule_assigned(
+    *,
+    booking: Booking,
+    old_start,
+    old_end,
+    reason: str,
+) -> list[Notification]:
+    uids = _team_recipient_ids(booking)
+    if not uids:
+        return []
+    message = (
+        f'Your postponed booking #{booking.id} ("{booking.purpose}") has been assigned a new '
+        f"confirmed schedule: {_fmt_dhaka(booking.start_time)}–{_fmt_dhaka(booking.end_time)} "
+        f"(previously {_fmt_dhaka(old_start)}–{_fmt_dhaka(old_end)}). Reason: {reason}"
+    )
+    return Notification.objects.bulk_create([
+        Notification(
+            recipient_id=uid,
+            booking=booking,
+            notification_type=Notification.Type.AWAITING_RESCHEDULE_ASSIGNED,
+            title="New schedule assigned to postponed meeting",
+            message=message,
+        )
+        for uid in uids
+    ])

@@ -1,5 +1,6 @@
 from django.conf import settings
 from django.db import models
+from django.db.models import Q
 
 from accounts.models import Team
 
@@ -11,6 +12,7 @@ class Booking(models.Model):
         REJECTED = "REJECTED", "Rejected"
         CANCELLED = "CANCELLED", "Cancelled"
         EXPIRED = "EXPIRED", "Expired"
+        AWAITING_RESCHEDULE = "AWAITING_RESCHEDULE", "Awaiting Reschedule"
 
     team = models.ForeignKey(
         Team,
@@ -120,6 +122,73 @@ class MeetingExtensionRequest(models.Model):
         )
 
 
+class MeetingRescheduleRequest(models.Model):
+    class Status(models.TextChoices):
+        PENDING = "PENDING", "Pending"
+        APPROVED = "APPROVED", "Approved"
+        REJECTED = "REJECTED", "Rejected"
+        WITHDRAWN = "WITHDRAWN", "Withdrawn"
+        SUPERSEDED = "SUPERSEDED", "Superseded"
+        EXPIRED = "EXPIRED", "Expired"
+
+    booking = models.ForeignKey(
+        Booking,
+        on_delete=models.CASCADE,
+        related_name="reschedule_requests",
+    )
+    requester = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="requested_reschedules",
+    )
+    original_start_time = models.DateTimeField()
+    original_end_time = models.DateTimeField()
+    requested_start_time = models.DateTimeField()
+    requested_end_time = models.DateTimeField()
+    reason = models.TextField()
+    priority_requested = models.BooleanField(default=False)
+    version = models.PositiveIntegerField(default=1)
+    status = models.CharField(
+        max_length=20,
+        choices=Status.choices,
+        default=Status.PENDING,
+        db_index=True,
+    )
+    approved_start_time = models.DateTimeField(null=True, blank=True)
+    approved_end_time = models.DateTimeField(null=True, blank=True)
+    decided_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="decided_reschedules",
+    )
+    decided_at = models.DateTimeField(null=True, blank=True)
+    decision_note = models.TextField(blank=True, default="")
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = "meeting_reschedule_requests"
+        ordering = ["-created_at", "-id"]
+        indexes = [
+            models.Index(fields=["status", "-created_at"]),
+            models.Index(fields=["booking", "status"]),
+        ]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["booking"],
+                condition=Q(status="PENDING"),
+                name="unique_pending_reschedule_per_booking",
+            ),
+        ]
+
+    def __str__(self):
+        return (
+            f"Reschedule #{self.id} for Booking #{self.booking_id} ({self.status})"
+        )
+
+
 class BookingAuditLog(models.Model):
     class Action(models.TextChoices):
         APPROVED = "APPROVED", "Approved"
@@ -143,6 +212,22 @@ class BookingAuditLog(models.Model):
         RESCHEDULED = "RESCHEDULED", "Rescheduled"
         EXPIRED = "EXPIRED", "Expired"
         PENDING_RESCHEDULED = "PENDING_RESCHEDULED", "Pending Rescheduled"
+        RESCHEDULE_REQUESTED = "RESCHEDULE_REQUESTED", "Reschedule Requested"
+        RESCHEDULE_MODIFIED = "RESCHEDULE_MODIFIED", "Reschedule Modified"
+        RESCHEDULE_WITHDRAWN = "RESCHEDULE_WITHDRAWN", "Reschedule Withdrawn"
+        RESCHEDULE_APPROVED = "RESCHEDULE_APPROVED", "Reschedule Approved"
+        RESCHEDULE_REJECTED = "RESCHEDULE_REJECTED", "Reschedule Rejected"
+        ADMIN_DIRECT_RESCHEDULED = "ADMIN_DIRECT_RESCHEDULED", "Admin Direct Rescheduled"
+        PRIORITY_OVERRIDE = "PRIORITY_OVERRIDE", "Priority Override"
+        CONFLICT_SHIFTED = "CONFLICT_SHIFTED", "Conflict Shifted"
+        CONFLICT_CANCELLED = "CONFLICT_CANCELLED", "Conflict Cancelled"
+        CONFLICT_POSTPONED = "CONFLICT_POSTPONED", "Conflict Postponed"
+        AWAITING_RESCHEDULE_ASSIGNED = (
+            "AWAITING_RESCHEDULE_ASSIGNED",
+            "Awaiting Reschedule Assigned",
+        )
+        RESCHEDULE_SUPERSEDED = "RESCHEDULE_SUPERSEDED", "Reschedule Superseded"
+        RESCHEDULE_EXPIRED = "RESCHEDULE_EXPIRED", "Reschedule Expired"
 
     booking = models.ForeignKey(
         Booking,
@@ -181,6 +266,20 @@ class BookingAuditLog(models.Model):
         blank=True,
         related_name="audit_logs",
     )
+    reschedule_request = models.ForeignKey(
+        MeetingRescheduleRequest,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="audit_logs",
+    )
+    related_booking_id = models.PositiveIntegerField(null=True, blank=True)
+    correlation_id = models.CharField(
+        max_length=64,
+        blank=True,
+        default="",
+        db_index=True,
+    )
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
@@ -205,6 +304,22 @@ class Notification(models.Model):
         MEETING_RESCHEDULED = "MEETING_RESCHEDULED", "Meeting Rescheduled"
         BOOKING_EXPIRED = "BOOKING_EXPIRED", "Booking Expired"
         BOOKING_RESCHEDULED = "BOOKING_RESCHEDULED", "Booking Rescheduled"
+        RESCHEDULE_REQUESTED = "RESCHEDULE_REQUESTED", "Reschedule Requested"
+        RESCHEDULE_MODIFIED = "RESCHEDULE_MODIFIED", "Reschedule Modified"
+        RESCHEDULE_WITHDRAWN = "RESCHEDULE_WITHDRAWN", "Reschedule Withdrawn"
+        RESCHEDULE_APPROVED = "RESCHEDULE_APPROVED", "Reschedule Approved"
+        RESCHEDULE_REJECTED = "RESCHEDULE_REJECTED", "Reschedule Rejected"
+        RESCHEDULE_SUPERSEDED = "RESCHEDULE_SUPERSEDED", "Reschedule Superseded"
+        RESCHEDULE_EXPIRED = "RESCHEDULE_EXPIRED", "Reschedule Expired"
+        BOOKING_DIRECT_RESCHEDULED = (
+            "BOOKING_DIRECT_RESCHEDULED",
+            "Booking Direct Rescheduled",
+        )
+        BOOKING_POSTPONED = "BOOKING_POSTPONED", "Booking Postponed"
+        AWAITING_RESCHEDULE_ASSIGNED = (
+            "AWAITING_RESCHEDULE_ASSIGNED",
+            "Awaiting Reschedule Assigned",
+        )
 
     recipient = models.ForeignKey(
         settings.AUTH_USER_MODEL,

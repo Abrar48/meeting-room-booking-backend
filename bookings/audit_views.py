@@ -27,6 +27,7 @@ class AdminAuditLogSerializer(serializers.ModelSerializer):
     )
     actor = serializers.SerializerMethodField()
     extension_request_id = serializers.IntegerField(read_only=True, allow_null=True)
+    reschedule_request_id = serializers.IntegerField(read_only=True, allow_null=True)
 
     class Meta:
         model = BookingAuditLog
@@ -47,6 +48,9 @@ class AdminAuditLogSerializer(serializers.ModelSerializer):
             "original_end_time",
             "duration_delta_minutes",
             "extension_request_id",
+            "reschedule_request_id",
+            "related_booking_id",
+            "correlation_id",
             "reason",
             "created_at",
         )

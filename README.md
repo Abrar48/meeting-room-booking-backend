@@ -99,6 +99,24 @@ All responses use `{"status": "success" | "error", "data": {...}, "message": "..
 | `GET` | `/api/admin/extension-requests/<ext_id>/preview/` | `ADMIN` | Calculate cascading reschedule impact preview & `preview_hash` |
 | `POST` | `/api/admin/extension-requests/<ext_id>/approve/` | `ADMIN` | Approve & cascade-reschedule downstream bookings (`409` on stale `preview_hash`) |
 | `POST` | `/api/admin/extension-requests/<ext_id>/reject/` | `ADMIN` | Reject extension request (`decision_note` required) |
+| `POST` | `/api/bookings/<id>/reschedule-availability/` | Team Member / `ADMIN` | Live availability check, conflict metadata, & bounded alternative slot suggestions |
+| `GET` / `POST` | `/api/bookings/<id>/reschedule-requests/` | Team Member / `ADMIN` | List reschedule requests or create a `PENDING` reschedule request (one active `PENDING` per booking) |
+| `PATCH` | `/api/bookings/<id>/reschedule-requests/<req_id>/` | Requester / Team | Modify `PENDING` reschedule request |
+| `POST` | `/api/bookings/<id>/reschedule-requests/<req_id>/withdraw/` | Requester / Team | Withdraw `PENDING` reschedule request |
+| `GET` | `/api/admin/reschedule-requests/` | `ADMIN` | List reschedule requests (optional `status` filter) |
+| `POST` | `/api/admin/reschedule-requests/<req_id>/preview/` | `ADMIN` | Conflict preview, alternative slots, & deterministic `preview_hash` |
+| `POST` | `/api/admin/reschedule-requests/<req_id>/approve/` | `ADMIN` | Atomic approval with Option B (`SHIFT`), Option C (`CANCEL`), or Option D (`POSTPONE` -> `AWAITING_RESCHEDULE`); `409` on stale `preview_hash` |
+| `POST` | `/api/admin/reschedule-requests/<req_id>/reject/` | `ADMIN` | Reject reschedule request (`decision_note` required) |
+| `POST` | `/api/admin/bookings/<id>/direct-reschedule/preview/` | `ADMIN` | Conflict preview & `preview_hash` for direct admin rescheduling |
+| `POST` | `/api/admin/bookings/<id>/direct-reschedule/` | `ADMIN` | Atomic direct reschedule with multi-conflict resolution (`409` on stale `preview_hash`) |
+| `POST` | `/api/admin/bookings/<id>/assign-slot/` | `ADMIN` | Assign a new slot to an `AWAITING_RESCHEDULE` booking (restores `APPROVED`) |
+| `POST` | `/api/admin/bookings/<id>/cancel-awaiting/` | `ADMIN` | Permanently cancel an `AWAITING_RESCHEDULE` booking |
+
+## Smart Rescheduling & Priority Conflict Management
+
+- **Statuses & Constraints**: Adds `Booking.Status.AWAITING_RESCHEDULE` and `MeetingRescheduleRequest` with a database partial unique constraint (`unique_pending_reschedule_per_booking`) enforcing at most one `PENDING` reschedule request per booking. Original confirmed schedules remain reserved while a reschedule request is pending.
+- **Protected Meeting Guards**: Active (started), finished, past, cancelled, rejected, or expired meetings cannot be rescheduled or displaced as priority targets.
+- **Priority Conflict Resolution & Concurrency**: Supports multi-booking conflict resolution via `SHIFT`, `CANCEL`, or `POSTPONE` (`AWAITING_RESCHEDULE`), deterministic `preview_hash` validation (`409 Conflict` with `refreshed_preview` if schedule state changes), and atomic single-transaction execution under `acquire_booking_schedule_lock()`, including unified `BookingAuditLog` (`correlation_id`) and `Notification` emission.
 
 ## Testing & Code Quality
 

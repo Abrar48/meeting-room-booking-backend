@@ -590,6 +590,15 @@ class AdminApproveBookingView(APIView):
             update_fields=["status", "decision_note", "updated_at"]
         )
 
+        from bookings.reschedule_services import supersede_pending_reschedules_for_booking
+
+        supersede_pending_reschedules_for_booking(
+            booking,
+            actor=request.user,
+            reason="Closed because the confirmed booking was cancelled by Admin.",
+            expire=True,
+        )
+
         BookingAuditLog.objects.create(
             booking=booking,
             actor=request.user,
@@ -681,6 +690,15 @@ class AdminRejectBookingView(APIView):
             update_fields=["status", "decision_note", "updated_at"]
         )
 
+        from bookings.reschedule_services import supersede_pending_reschedules_for_booking
+
+        supersede_pending_reschedules_for_booking(
+            booking,
+            actor=request.user,
+            reason="Closed because the confirmed booking was cancelled by Admin.",
+            expire=True,
+        )
+
         BookingAuditLog.objects.create(
             booking=booking,
             actor=request.user,
@@ -761,6 +779,15 @@ class AdminCancelBookingView(APIView):
 
         booking.save(
             update_fields=["status", "decision_note", "updated_at"]
+        )
+
+        from bookings.reschedule_services import supersede_pending_reschedules_for_booking
+
+        supersede_pending_reschedules_for_booking(
+            booking,
+            actor=request.user,
+            reason="Closed because the confirmed booking was cancelled by Admin.",
+            expire=True,
         )
 
         BookingAuditLog.objects.create(
