@@ -4,7 +4,16 @@ from accounts.admin_views import (
     AdminTeamCreateView,
     AdminUserManagementView,
 )
+from bookings.analytics_views import (
+    AdminAnalyticsExportView,
+    AdminAnalyticsView,
+    AdminReportingPolicyView,
+)
 from bookings.audit_views import AdminAuditLogListView
+from bookings.email_views import (
+    AdminEmailDeliveryStatusView,
+    AdminEmailSettingsView,
+)
 from bookings.lifecycle_views import (
     AdminExtensionApproveView,
     AdminExtensionPreviewView,
@@ -60,6 +69,26 @@ urlpatterns = [
         "bookings",
         AdminBookingListView.as_view(),
         name="admin-booking-list-no-slash",
+    ),
+    path("analytics/", AdminAnalyticsView.as_view(), name="admin-analytics"),
+    path("analytics", AdminAnalyticsView.as_view(), name="admin-analytics-no-slash"),
+    path("analytics/policy/", AdminReportingPolicyView.as_view(), name="admin-analytics-policy"),
+    path(
+        "analytics/policy",
+        AdminReportingPolicyView.as_view(),
+        name="admin-analytics-policy-no-slash",
+    ),
+    path("analytics/export/", AdminAnalyticsExportView.as_view(), name="admin-analytics-export"),
+    path(
+        "analytics/export",
+        AdminAnalyticsExportView.as_view(),
+        name="admin-analytics-export-no-slash",
+    ),
+    path("email-settings/", AdminEmailSettingsView.as_view(), name="admin-email-settings"),
+    path("email-settings", AdminEmailSettingsView.as_view(), name="admin-email-settings-no-slash"),
+    path("email-status/", AdminEmailDeliveryStatusView.as_view(), name="admin-email-status"),
+    path(
+        "email-status", AdminEmailDeliveryStatusView.as_view(), name="admin-email-status-no-slash"
     ),
     path(
         "bookings/<int:booking_id>/approve/",

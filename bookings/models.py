@@ -360,3 +360,131 @@ class Notification(models.Model):
             f"Notification #{self.id} -> {self.recipient_id} "
             f"({self.notification_type})"
         )
+
+
+def default_reminder_lead_minutes() -> list[int]:
+    return [30, 10]
+
+
+class ReportingPolicy(models.Model):
+    """Admin-configurable office operating hours used exclusively for utilization analytics."""
+
+    is_configured = models.BooleanField(default=False)
+    office_open_time = models.TimeField(null=True, blank=True)
+    office_close_time = models.TimeField(null=True, blank=True)
+    working_days = models.JSONField(default=list, blank=True)
+    holidays = models.JSONField(default=list, blank=True)
+    updated_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="updated_reporting_policies",
+    )
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = "reporting_policies"
+
+    def __str__(self):
+        return f"ReportingPolicy (configured={self.is_configured})"
+
+
+class EmailReminderSettings(models.Model):
+    """Admin-configurable meeting reminder timing & catch-up policy."""
+
+    reminders_enabled = models.BooleanField(default=True)
+    lead_minutes = models.JSONField(default=default_reminder_lead_minutes)
+    catchup_window_minutes = models.PositiveIntegerField(default=15)
+    updated_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="updated_email_reminder_settings",
+    )
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = "email_reminder_settings"
+
+    def __str__(self):
+        return (
+            f"EmailReminderSettings (enabled={self.reminders_enabled}, "
+            f"leads={self.lead_minutes})"
+        )
+
+
+class EmailOutboxJob(models.Model):
+    """Durable PostgreSQL-backed outbox for transactional email notifications & reminders."""
+
+    class Status(models.TextChoices):
+        PENDING = "PENDING", "Pending"
+        PROCESSING = "PROCESSING", "Processing"
+        SENT = "SENT", "Sent"
+        FAILED = "FAILED", "Failed"
+        OBSOLETE = "OBSOLETE", "Obsolete"
+
+    class Category(models.TextChoices):
+        DECISION = "DECISION", "Decision / Lifecycle"
+        REMINDER = "REMINDER", "Meeting Reminder"
+
+    event_key = models.CharField(max_length=180, unique=True)
+    event_type = models.CharField(max_length=64, db_index=True)
+    category = models.CharField(
+        max_length=20,
+        choices=Category.choices,
+        default=Category.DECISION,
+    )
+    recipient_user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="email_jobs",
+    )
+    recipient_email = models.EmailField()
+    booking = models.ForeignKey(
+        Booking,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="email_jobs",
+    )
+    reschedule_request = models.ForeignKey(
+        MeetingRescheduleRequest,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="email_jobs",
+    )
+    scheduled_for_start_time = models.DateTimeField(null=True, blank=True)
+    reminder_minutes = models.PositiveIntegerField(null=True, blank=True)
+    subject = models.CharField(max_length=255)
+    text_body = models.TextField()
+    html_body = models.TextField()
+    status = models.CharField(
+        max_length=20,
+        choices=Status.choices,
+        default=Status.PENDING,
+        db_index=True,
+    )
+    attempts = models.PositiveIntegerField(default=0)
+    max_attempts = models.PositiveIntegerField(default=3)
+    next_retry_at = models.DateTimeField(null=True, blank=True, db_index=True)
+    locked_at = models.DateTimeField(null=True, blank=True, db_index=True)
+    sent_at = models.DateTimeField(null=True, blank=True)
+    last_error = models.CharField(max_length=255, blank=True, default="")
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = "email_outbox_jobs"
+        ordering = ["-created_at", "-id"]
+        indexes = [
+            models.Index(fields=["status", "next_retry_at"]),
+            models.Index(fields=["booking", "category", "status"]),
+        ]
+
+    def __str__(self):
+        return f"EmailOutboxJob #{self.id} [{self.status}] {self.event_type}"

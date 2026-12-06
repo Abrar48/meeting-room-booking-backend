@@ -111,6 +111,28 @@ All responses use `{"status": "success" | "error", "data": {...}, "message": "..
 | `POST` | `/api/admin/bookings/<id>/direct-reschedule/` | `ADMIN` | Atomic direct reschedule with multi-conflict resolution (`409` on stale `preview_hash`) |
 | `POST` | `/api/admin/bookings/<id>/assign-slot/` | `ADMIN` | Assign a new slot to an `AWAITING_RESCHEDULE` booking (restores `APPROVED`) |
 | `POST` | `/api/admin/bookings/<id>/cancel-awaiting/` | `ADMIN` | Permanently cancel an `AWAITING_RESCHEDULE` booking |
+| `GET` | `/api/admin/analytics/` | `ADMIN` | Analytics summary, status/team/daily/peak-hour breakdowns, & utilization (`preset`, `start_date`, `end_date`, `team_id`) |
+| `GET` / `PUT` / `PATCH` | `/api/admin/analytics/policy/` | `ADMIN` | Configure office operating hours, working days (`0=Mon..6=Sun`), & holidays for room utilization |
+| `GET` | `/api/admin/analytics/export/` | `ADMIN` | Download filtered analytics report (`export_format=csv\|xlsx\|pdf`) with formula-injection protection |
+| `GET` / `PUT` / `PATCH` | `/api/admin/email-settings/` | `ADMIN` | Configure meeting reminder lead times (`1440`, `60`, `30`, `10` min) & catch-up window |
+| `GET` | `/api/admin/email-status/` | `ADMIN` | View `EmailOutboxJob` counts by status & recent sanitized failures |
+| `GET` / `PATCH` | `/api/auth/email-preferences/` | Authenticated | Toggle personal `email_reminders_enabled` preference |
+
+## Analytics & Reports
+
+- **Date Boundaries**: All presets (`today`, `this_week`, `this_month`, `last_month`, `custom` up to 366 days) use `Asia/Dhaka` calendar boundaries.
+- **Metrics**: Distinguishes `scheduled_reserved_hours` (`APPROVED` overlapping window) from `recorded_actual_hours` (`actual_start_time` to `actual_finish_time` only when recorded), and `unique_rescheduled_bookings` from `reschedule_events` (audit log events).
+- **Room Utilization**: Disabled (`configured: false`) until an Admin configures `ReportingPolicy`. Intervals are clipped to configured office hours and working days (excluding holidays) and merged to prevent overlap double counting.
+
+## Automated Email Notifications & Reminders
+
+- **PostgreSQL Outbox (`EmailOutboxJob`)**: Queues decision, reschedule, conflict, extension, and reminder emails inside business transactions (`event_key` idempotency, bounded retries, `OBSOLETE` invalidation on reschedule/cancel/finish, and `SELECT ... FOR UPDATE SKIP LOCKED` worker claiming).
+- **Required Env Vars**: `EMAIL_BACKEND`, `EMAIL_HOST`, `EMAIL_PORT`, `EMAIL_HOST_USER`, `EMAIL_HOST_PASSWORD`, `EMAIL_USE_TLS`, `EMAIL_USE_SSL`, `DEFAULT_FROM_EMAIL`, `APP_BASE_URL`.
+- **Production Scheduler Commands** (recommended every 1–5 minutes via cron/systemd/Task Scheduler):
+  ```bash
+  python manage.py process_meeting_reminders
+  python manage.py process_email_outbox
+  ```
 
 ## Smart Rescheduling & Priority Conflict Management
 

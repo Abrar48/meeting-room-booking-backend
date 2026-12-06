@@ -36,6 +36,7 @@ class User(AbstractUser):
         related_name="members",
     )
     token_version = models.PositiveIntegerField(default=1)
+    email_reminders_enabled = models.BooleanField(default=True)
 
     class Meta:
         db_table = "users"

@@ -204,12 +204,18 @@ DEFAULT_MAILER_BACKEND = (
     else 'django.core.mail.backends.smtp.EmailBackend'
 )
 
+DEFAULT_FROM_EMAIL = os.getenv('DEFAULT_FROM_EMAIL', 'noreply@meetingroom.local')
+APP_BASE_URL = os.getenv('APP_BASE_URL', 'http://127.0.0.1:5173').rstrip('/')
+
 MAILERS = {
     'default': {
-        'BACKEND': os.getenv('EMAIL_BACKEND', DEFAULT_MAILER_BACKEND),
+        'BACKEND': os.getenv('EMAIL_BACKEND') or DEFAULT_MAILER_BACKEND,
         'HOST': os.getenv('EMAIL_HOST', 'localhost'),
-        'PORT': int(os.getenv('EMAIL_PORT', '25')),
-        'USE_TLS': os.getenv('EMAIL_USE_TLS', 'False').lower() == 'true',
+        'PORT': int(os.getenv('EMAIL_PORT', '587') or '587'),
+        'USER': os.getenv('EMAIL_HOST_USER', ''),
+        'PASSWORD': os.getenv('EMAIL_HOST_PASSWORD', ''),
+        'USE_TLS': os.getenv('EMAIL_USE_TLS', 'True').lower() == 'true',
+        'USE_SSL': os.getenv('EMAIL_USE_SSL', 'False').lower() == 'true',
     },
 }
 

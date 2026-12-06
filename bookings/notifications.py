@@ -2,6 +2,15 @@ from datetime import timedelta
 from datetime import timezone as dt_timezone
 
 from accounts.models import User
+from bookings.email_services import (
+    queue_awaiting_assigned_email,
+    queue_booking_decision_email,
+    queue_conflict_displaced_email,
+    queue_direct_reschedule_email,
+    queue_extension_decision_email,
+    queue_reschedule_decision_email,
+    queue_reschedule_submitted_email,
+)
 from bookings.models import (
     Booking,
     MeetingExtensionRequest,
@@ -85,7 +94,7 @@ def notify_booking_approved(booking: Booking) -> Notification | None:
         if booking.decision_note
         else ""
     )
-    return _create_user_notification(
+    notif = _create_user_notification(
         recipient_id=booking.requester_id,
         booking=booking,
         notification_type=Notification.Type.BOOKING_APPROVED,
@@ -95,6 +104,8 @@ def notify_booking_approved(booking: Booking) -> Notification | None:
             f"has been confirmed.{note_suffix}"
         ),
     )
+    queue_booking_decision_email(booking, "BOOKING_APPROVED", reason=booking.decision_note or "")
+    return notif
 
 
 def notify_booking_rejected(booking: Booking) -> Notification | None:
@@ -103,7 +114,7 @@ def notify_booking_rejected(booking: Booking) -> Notification | None:
         if booking.decision_note
         else ""
     )
-    return _create_user_notification(
+    notif = _create_user_notification(
         recipient_id=booking.requester_id,
         booking=booking,
         notification_type=Notification.Type.BOOKING_REJECTED,
@@ -113,6 +124,8 @@ def notify_booking_rejected(booking: Booking) -> Notification | None:
             f"was rejected.{note_suffix}"
         ),
     )
+    queue_booking_decision_email(booking, "BOOKING_REJECTED", reason=booking.decision_note or "")
+    return notif
 
 
 def notify_member_cancelled(booking: Booking) -> list[Notification]:
@@ -131,7 +144,7 @@ def notify_admin_cancelled(
     booking: Booking,
     reason: str,
 ) -> Notification | None:
-    return _create_user_notification(
+    notif = _create_user_notification(
         recipient_id=booking.requester_id,
         booking=booking,
         notification_type=Notification.Type.BOOKING_CANCELLED,
@@ -141,6 +154,8 @@ def notify_admin_cancelled(
             f"was cancelled by an administrator. Reason: {reason}"
         ),
     )
+    queue_booking_decision_email(booking, "BOOKING_CANCELLED", reason=reason)
+    return notif
 
 
 def notify_booking_reassigned(
@@ -206,7 +221,7 @@ def notify_extension_approved(
         if ext.decision_note
         else ""
     )
-    return _create_user_notification(
+    notif = _create_user_notification(
         recipient_id=ext.requester_id,
         booking=ext.booking,
         notification_type=Notification.Type.EXTENSION_APPROVED,
@@ -217,6 +232,9 @@ def notify_extension_approved(
             f"New end time: {_fmt_dhaka(ext.proposed_end_time)}.{note_suffix}"
         ),
     )
+    if not auto:
+        queue_extension_decision_email(ext, approved=True, reason=ext.decision_note or "")
+    return notif
 
 
 def notify_extension_rejected(
@@ -227,7 +245,7 @@ def notify_extension_rejected(
         if ext.decision_note
         else ""
     )
-    return _create_user_notification(
+    notif = _create_user_notification(
         recipient_id=ext.requester_id,
         booking=ext.booking,
         notification_type=Notification.Type.EXTENSION_REJECTED,
@@ -237,6 +255,8 @@ def notify_extension_rejected(
             f'("{ext.booking.purpose}") was rejected.{note_suffix}'
         ),
     )
+    queue_extension_decision_email(ext, approved=False, reason=ext.decision_note or "")
+    return notif
 
 
 def notify_extension_withdrawn(
@@ -294,7 +314,15 @@ def notify_meeting_rescheduled(
         )
         for uid in unique_ids
     ]
-    return Notification.objects.bulk_create(records)
+    created = Notification.objects.bulk_create(records)
+    queue_conflict_displaced_email(
+        booking,
+        outcome="SHIFT",
+        old_start=old_start,
+        old_end=old_end,
+        reason=reason_text,
+    )
+    return created
 
 
 def notify_booking_expired(booking: Booking) -> Notification | None:
@@ -348,7 +376,9 @@ def notify_pending_booking_rescheduled(
         )
         for uid in unique_ids
     ]
-    return Notification.objects.bulk_create(records)
+    created = Notification.objects.bulk_create(records)
+    queue_direct_reschedule_email(booking, old_start, old_end, reason=reason)
+    return created
 
 
 def _team_recipient_ids(booking: Booking) -> list[int]:
@@ -367,7 +397,7 @@ def _team_recipient_ids(booking: Booking) -> list[int]:
 def notify_reschedule_requested(res_req: MeetingRescheduleRequest) -> list[Notification]:
     booking = res_req.booking
     priority_tag = " [Priority Consideration Requested]" if res_req.priority_requested else ""
-    return _create_admin_notifications(
+    notifs = _create_admin_notifications(
         booking=booking,
         notification_type=Notification.Type.RESCHEDULE_REQUESTED,
         title=f"Reschedule requested{priority_tag}",
@@ -380,6 +410,8 @@ def notify_reschedule_requested(res_req: MeetingRescheduleRequest) -> list[Notif
             f"Reason: {res_req.reason}"
         ),
     )
+    queue_reschedule_submitted_email(res_req)
+    return notifs
 
 
 def notify_reschedule_modified(res_req: MeetingRescheduleRequest) -> list[Notification]:
@@ -428,7 +460,7 @@ def notify_reschedule_approved(
         f"New confirmed schedule: {_fmt_dhaka(booking.start_time)}–{_fmt_dhaka(booking.end_time)}. "
         f"Note: {reason_text}"
     )
-    return Notification.objects.bulk_create([
+    created = Notification.objects.bulk_create([
         Notification(
             recipient_id=uid,
             booking=booking,
@@ -438,6 +470,8 @@ def notify_reschedule_approved(
         )
         for uid in uids
     ])
+    queue_reschedule_decision_email(res_req, approved=True, reason=reason_text)
+    return created
 
 
 def notify_reschedule_rejected(res_req: MeetingRescheduleRequest) -> list[Notification]:
@@ -450,7 +484,7 @@ def notify_reschedule_rejected(res_req: MeetingRescheduleRequest) -> list[Notifi
         f"Original schedule ({_fmt_dhaka(booking.start_time)}–{_fmt_dhaka(booking.end_time)}) "
         f"remains confirmed. Reason: {res_req.decision_note}"
     )
-    return Notification.objects.bulk_create([
+    created = Notification.objects.bulk_create([
         Notification(
             recipient_id=uid,
             booking=booking,
@@ -460,6 +494,8 @@ def notify_reschedule_rejected(res_req: MeetingRescheduleRequest) -> list[Notifi
         )
         for uid in uids
     ])
+    queue_reschedule_decision_email(res_req, approved=False, reason=res_req.decision_note)
+    return created
 
 
 def notify_reschedule_closed(
@@ -507,7 +543,7 @@ def notify_direct_rescheduled(
         f"to {_fmt_dhaka(booking.start_time)}–{_fmt_dhaka(booking.end_time)}. "
         f"Reason: {reason}"
     )
-    return Notification.objects.bulk_create([
+    created = Notification.objects.bulk_create([
         Notification(
             recipient_id=uid,
             booking=booking,
@@ -517,6 +553,8 @@ def notify_direct_rescheduled(
         )
         for uid in uids
     ])
+    queue_direct_reschedule_email(booking, old_start, old_end, reason=reason)
+    return created
 
 
 def notify_conflict_cancelled(
@@ -534,7 +572,7 @@ def notify_conflict_cancelled(
         f"{_fmt_dhaka(old_start)}–{_fmt_dhaka(old_end)} was cancelled due to a priority "
         f"scheduling conflict. Reason: {reason}"
     )
-    return Notification.objects.bulk_create([
+    created = Notification.objects.bulk_create([
         Notification(
             recipient_id=uid,
             booking=booking,
@@ -544,6 +582,10 @@ def notify_conflict_cancelled(
         )
         for uid in uids
     ])
+    queue_conflict_displaced_email(
+        booking, outcome="CANCEL", old_start=old_start, old_end=old_end, reason=reason
+    )
+    return created
 
 
 def notify_conflict_postponed(
@@ -561,7 +603,7 @@ def notify_conflict_postponed(
         f"{_fmt_dhaka(old_start)}–{_fmt_dhaka(old_end)} has been postponed and is awaiting "
         f"a replacement schedule from Admin. Reason: {reason}"
     )
-    return Notification.objects.bulk_create([
+    created = Notification.objects.bulk_create([
         Notification(
             recipient_id=uid,
             booking=booking,
@@ -571,6 +613,10 @@ def notify_conflict_postponed(
         )
         for uid in uids
     ])
+    queue_conflict_displaced_email(
+        booking, outcome="POSTPONE", old_start=old_start, old_end=old_end, reason=reason
+    )
+    return created
 
 
 def notify_awaiting_reschedule_assigned(
@@ -588,7 +634,7 @@ def notify_awaiting_reschedule_assigned(
         f"confirmed schedule: {_fmt_dhaka(booking.start_time)}–{_fmt_dhaka(booking.end_time)} "
         f"(previously {_fmt_dhaka(old_start)}–{_fmt_dhaka(old_end)}). Reason: {reason}"
     )
-    return Notification.objects.bulk_create([
+    created = Notification.objects.bulk_create([
         Notification(
             recipient_id=uid,
             booking=booking,
@@ -598,3 +644,5 @@ def notify_awaiting_reschedule_assigned(
         )
         for uid in uids
     ])
+    queue_awaiting_assigned_email(booking, reason=reason)
+    return created
