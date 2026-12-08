@@ -1383,3 +1383,145 @@ class RescheduleSectionGClosureAndIncompletePlanTests(BaseRescheduleTestCase):
         expire_overdue_pending_bookings()
         b_await.refresh_from_db()
         self.assertEqual(b_await.status, Booking.Status.AWAITING_RESCHEDULE)
+
+    def test_reschedule_approval_and_shift_notification_schedules(self):
+        from datetime import datetime
+        from datetime import time as dt_time
+        from zoneinfo import ZoneInfo
+
+        from bookings.models import EmailOutboxJob
+        from bookings.notifications import _fmt_dhaka
+
+        dhaka_tz = ZoneInfo("Asia/Dhaka")
+        dhaka_day = (timezone.now().astimezone(dhaka_tz) + timedelta(days=5)).date()
+
+        def dhaka_dt(h, m):
+            return datetime.combine(dhaka_day, dt_time(h, m), tzinfo=dhaka_tz)
+
+        admin_c = self._client(self.admin)
+        alpha_c = self._client(self.alpha)
+
+        # Case 1: Normal reschedule approval (10:00-11:00 -> 12:00-13:00)
+        b1_old_s, b1_old_e = dhaka_dt(10, 0), dhaka_dt(11, 0)
+        b1_new_s, b1_new_e = dhaka_dt(12, 0), dhaka_dt(13, 0)
+        b1 = Booking.objects.create(
+            team=self.team_a,
+            requester=self.alpha,
+            purpose="Normal Approval Notif",
+            start_time=b1_old_s,
+            end_time=b1_old_e,
+            original_start_time=b1_old_s,
+            original_end_time=b1_old_e,
+            status=Booking.Status.APPROVED,
+        )
+        r1 = alpha_c.post(
+            f"/api/bookings/{b1.id}/reschedule-requests/",
+            {
+                "requested_start_time": b1_new_s.isoformat(),
+                "requested_end_time": b1_new_e.isoformat(),
+                "reason": "Move to noon",
+            },
+            format="json",
+        )
+        self.assertEqual(r1.status_code, 201)
+        req1_id = r1.data["data"]["reschedule_request"]["id"]
+        app1 = admin_c.post(
+            f"/api/admin/reschedule-requests/{req1_id}/approve/",
+            {"reason": "Approved noon"},
+            format="json",
+        )
+        self.assertEqual(app1.status_code, 200)
+
+        notif1 = Notification.objects.filter(
+            booking=b1, notification_type=Notification.Type.RESCHEDULE_APPROVED
+        ).first()
+        self.assertIsNotNone(notif1)
+        self.assertIn(f"Previous: {_fmt_dhaka(b1_old_s)}–{_fmt_dhaka(b1_old_e)}.", notif1.message)
+        self.assertIn(
+            f"New confirmed schedule: {_fmt_dhaka(b1_new_s)}–{_fmt_dhaka(b1_new_e)}.",
+            notif1.message,
+        )
+        email1 = EmailOutboxJob.objects.filter(
+            booking=b1, event_type="RESCHEDULE_APPROVED"
+        ).first()
+        self.assertIsNotNone(email1)
+        self.assertIn(b1_new_s.astimezone(dhaka_tz).strftime("%I:%M %p"), email1.text_body)
+
+        # Case 2 & 3: Priority reschedule approval (b2: 14:00-15:00 -> 12:30-13:30)
+        # displacing b1 (12:00-13:00 -> shifted to 11:00-12:00)
+        b2_old_s, b2_old_e = dhaka_dt(14, 0), dhaka_dt(15, 0)
+        b2_new_s, b2_new_e = dhaka_dt(12, 30), dhaka_dt(13, 30)
+        b1_shift_s, b1_shift_e = dhaka_dt(11, 0), dhaka_dt(12, 0)
+        b2 = Booking.objects.create(
+            team=self.team_b,
+            requester=self.beta,
+            purpose="Priority Approval Notif",
+            start_time=b2_old_s,
+            end_time=b2_old_e,
+            original_start_time=b2_old_s,
+            original_end_time=b2_old_e,
+            status=Booking.Status.APPROVED,
+        )
+        beta_c = self._client(self.beta)
+        r2 = beta_c.post(
+            f"/api/bookings/{b2.id}/reschedule-requests/",
+            {
+                "requested_start_time": b2_new_s.isoformat(),
+                "requested_end_time": b2_new_e.isoformat(),
+                "reason": "Client priority",
+                "priority_requested": True,
+            },
+            format="json",
+        )
+        self.assertEqual(r2.status_code, 201)
+        req2_id = r2.data["data"]["reschedule_request"]["id"]
+        prev2 = admin_c.post(
+            f"/api/admin/reschedule-requests/{req2_id}/preview/", {}, format="json"
+        )
+        self.assertEqual(prev2.status_code, 200)
+        phash = prev2.data["data"]["availability"]["preview_hash"]
+
+        app2 = admin_c.post(
+            f"/api/admin/reschedule-requests/{req2_id}/approve/",
+            {
+                "reason": "Priority override",
+                "preview_hash": phash,
+                "resolutions": [
+                    {
+                        "booking_id": b1.id,
+                        "action": "SHIFT",
+                        "new_start_time": b1_shift_s.isoformat(),
+                        "new_end_time": b1_shift_e.isoformat(),
+                        "reason": "Shifted for priority",
+                    }
+                ],
+            },
+            format="json",
+        )
+        self.assertEqual(app2.status_code, 200)
+
+        notif2 = Notification.objects.filter(
+            booking=b2, notification_type=Notification.Type.RESCHEDULE_APPROVED
+        ).first()
+        self.assertIsNotNone(notif2)
+        self.assertIn(f"Previous: {_fmt_dhaka(b2_old_s)}–{_fmt_dhaka(b2_old_e)}.", notif2.message)
+        self.assertIn(
+            f"New confirmed schedule: {_fmt_dhaka(b2_new_s)}–{_fmt_dhaka(b2_new_e)}.",
+            notif2.message,
+        )
+        email2 = EmailOutboxJob.objects.filter(
+            booking=b2, event_type="RESCHEDULE_APPROVED"
+        ).first()
+        self.assertIsNotNone(email2)
+        self.assertIn(b2_new_s.astimezone(dhaka_tz).strftime("%I:%M %p"), email2.text_body)
+
+        # Case 3: Conflict-shift notification on b1
+        shift_notif = Notification.objects.filter(
+            booking=b1, notification_type=Notification.Type.MEETING_RESCHEDULED
+        ).first()
+        self.assertIsNotNone(shift_notif)
+        self.assertIn(f"from {_fmt_dhaka(b1_new_s)}–{_fmt_dhaka(b1_new_e)}", shift_notif.message)
+        self.assertIn(
+            f"to {_fmt_dhaka(b1_shift_s)}–{_fmt_dhaka(b1_shift_e)}",
+            shift_notif.message,
+        )

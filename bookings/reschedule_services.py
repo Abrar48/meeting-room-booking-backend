@@ -1096,6 +1096,8 @@ def _commit_reschedule_with_resolutions(
     )
 
     if res_req is not None:
+        # Sync the in-memory relation so notifications and outbox emails read the updated slot.
+        res_req.booking = booking
         notify_reschedule_approved(
             res_req,
             old_start=old_in_start,
