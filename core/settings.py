@@ -244,6 +244,18 @@ DEFAULT_MAILER_BACKEND = (
 DEFAULT_FROM_EMAIL = os.getenv('DEFAULT_FROM_EMAIL', 'noreply@meetingroom.local')
 APP_BASE_URL = os.getenv('APP_BASE_URL', 'http://127.0.0.1:5173').rstrip('/')
 
+EMAIL_PROVIDER = os.getenv('EMAIL_PROVIDER', 'django').strip().lower()
+RESEND_API_KEY = os.getenv('RESEND_API_KEY', '').strip()
+RESEND_API_URL = os.getenv('RESEND_API_URL', 'https://api.resend.com/emails').strip()
+EMAIL_TIMEOUT_SECONDS = int(os.getenv('EMAIL_TIMEOUT_SECONDS', '10') or '10')
+EMAIL_ALLOWED_RECIPIENTS = [
+    addr.strip().lower()
+    for addr in os.getenv('EMAIL_ALLOWED_RECIPIENTS', '').split(',')
+    if addr.strip()
+]
+EMAIL_TEST_RECIPIENT_OVERRIDE = os.getenv('EMAIL_TEST_RECIPIENT_OVERRIDE', '').strip()
+EMAIL_MIN_CREATED_AT = os.getenv('EMAIL_MIN_CREATED_AT', '').strip()
+
 MAILERS = {
     'default': {
         'BACKEND': os.getenv('EMAIL_BACKEND') or DEFAULT_MAILER_BACKEND,

@@ -127,11 +127,13 @@ All responses use `{"status": "success" | "error", "data": {...}, "message": "..
 ## Automated Email Notifications & Reminders
 
 - **PostgreSQL Outbox (`EmailOutboxJob`)**: Queues decision, reschedule, conflict, extension, and reminder emails inside business transactions (`event_key` idempotency, bounded retries, `OBSOLETE` invalidation on reschedule/cancel/finish, and `SELECT ... FOR UPDATE SKIP LOCKED` worker claiming).
-- **Required Env Vars**: `EMAIL_BACKEND`, `EMAIL_HOST`, `EMAIL_PORT`, `EMAIL_HOST_USER`, `EMAIL_HOST_PASSWORD`, `EMAIL_USE_TLS`, `EMAIL_USE_SSL`, `DEFAULT_FROM_EMAIL`, `APP_BASE_URL`.
-- **Production Scheduler Commands** (recommended every 1–5 minutes via cron/systemd/Task Scheduler):
+- **Providers & Staging Safeguards**:
+  - `EMAIL_PROVIDER=django` (default: uses `EMAIL_BACKEND` console/locmem/SMTP) or `EMAIL_PROVIDER=resend` (HTTPS `https://api.resend.com/emails` with `RESEND_API_KEY`, `Idempotency-Key`, and `EMAIL_TIMEOUT_SECONDS=10`).
+  - Safety guards: `EMAIL_ALLOWED_RECIPIENTS` (exact allowlist), `EMAIL_TEST_RECIPIENT_OVERRIDE` (staging redirect), `EMAIL_MIN_CREATED_AT` (ISO cutover so historical queued jobs are skipped as `OBSOLETE`), plus automatic blocking of reserved fake domains (`example.com`, `.invalid`, `.local`) on `resend`.
+- **Render Cron Entry Point** (recommended `*/5 * * * *`, build without `migrate`, run `bash cron.sh` or `python manage.py run_scheduled_tasks` under PostgreSQL advisory lock):
   ```bash
-  python manage.py process_meeting_reminders
-  python manage.py process_email_outbox
+  python manage.py run_scheduled_tasks
+  # Runs in isolation: expire_pending_bookings -> cleanup_rate_limits -> process_meeting_reminders -> process_email_outbox
   ```
 
 ## Smart Rescheduling & Priority Conflict Management

@@ -442,3 +442,121 @@ class EmailOutboxPostgreSQLConcurrencyTests(TransactionTestCase):
         self.assertEqual(r1["sent"] + r2["sent"], 1)
         self.assertEqual(r1["claimed"] + r2["claimed"], 1)
         self.assertEqual(len(mail.outbox), 1)
+
+
+class ResendAndSchedulerTests(APITestCase):
+    def setUp(self):
+        self.team = Team.objects.create(name="ResendTeam")
+        self.member = User.objects.create_user(
+            username="rs_member",
+            email="real.user@company.io",
+            password="Password123!",
+            role=User.Role.TEAM_MEMBER,
+            team=self.team,
+        )
+
+    @override_settings(
+        EMAIL_PROVIDER="resend",
+        RESEND_API_KEY="re_test_secret_key",
+        DEFAULT_FROM_EMAIL="bookings@company.io",
+        EMAIL_ALLOWED_RECIPIENTS=["real.user@company.io"],
+        EMAIL_TEST_RECIPIENT_OVERRIDE="",
+        EMAIL_MIN_CREATED_AT="",
+    )
+    def test_resend_provider_allowlist_fake_block_cutover_and_retry(self):
+        import json as _json
+        import urllib.error
+        from unittest.mock import MagicMock
+
+        # 1. Fake domain blocked even before allowlist / HTTP call
+        fake_job = EmailOutboxJob.objects.create(
+            event_key="fake_1",
+            event_type="BOOKING_APPROVED",
+            recipient_email="fake@example.com",
+            subject="Fake",
+            text_body="txt",
+            html_body="<p>html</p>",
+        )
+        # 2. Unlisted real domain blocked by allowlist
+        unlisted_job = EmailOutboxJob.objects.create(
+            event_key="unlisted_1",
+            event_type="BOOKING_APPROVED",
+            recipient_email="other@company.io",
+            subject="Unlisted",
+            text_body="txt",
+            html_body="<p>html</p>",
+        )
+        # 3. Allowed recipient succeeds via mocked Resend HTTPS POST
+        good_job = EmailOutboxJob.objects.create(
+            event_key="good_resend_1",
+            event_type="BOOKING_APPROVED",
+            recipient_user=self.member,
+            recipient_email="real.user@company.io",
+            subject="Confirmed",
+            text_body="txt",
+            html_body="<p>html</p>",
+        )
+
+        mock_resp = MagicMock()
+        mock_resp.read.return_value = b'{"id":"re_msg_999"}'
+        mock_resp.__enter__.return_value = mock_resp
+
+        with patch("urllib.request.urlopen", return_value=mock_resp) as mock_open:
+            stats = process_email_outbox(batch_size=10)
+
+        self.assertEqual(stats["sent"], 1)
+        self.assertEqual(stats["obsolete"], 2)
+        self.assertEqual(mock_open.call_count, 1)
+        req_obj = mock_open.call_args[0][0]
+        self.assertEqual(req_obj.headers["Idempotency-key"], "good_resend_1")
+        self.assertEqual(_json.loads(req_obj.data.decode("utf-8"))["to"], ["real.user@company.io"])
+
+        fake_job.refresh_from_db()
+        unlisted_job.refresh_from_db()
+        good_job.refresh_from_db()
+        self.assertEqual(fake_job.status, EmailOutboxJob.Status.OBSOLETE)
+        self.assertEqual(unlisted_job.status, EmailOutboxJob.Status.OBSOLETE)
+        self.assertEqual(good_job.status, EmailOutboxJob.Status.SENT)
+        self.assertIn("re_msg_999", good_job.last_error)
+
+        # 4. Pre-cutover historical job skipped when EMAIL_MIN_CREATED_AT is future
+        hist_job = EmailOutboxJob.objects.create(
+            event_key="hist_1",
+            event_type="BOOKING_APPROVED",
+            recipient_email="real.user@company.io",
+            subject="Old",
+            text_body="txt",
+            html_body="<p>html</p>",
+        )
+        future_cutover = (timezone.now() + timedelta(minutes=5)).isoformat()
+        with override_settings(EMAIL_MIN_CREATED_AT=future_cutover):
+            with patch("urllib.request.urlopen") as mock_open2:
+                st_hist = process_email_outbox(batch_size=10)
+            self.assertEqual(st_hist["obsolete"], 1)
+            self.assertEqual(mock_open2.call_count, 0)
+        hist_job.refresh_from_db()
+        self.assertEqual(hist_job.status, EmailOutboxJob.Status.OBSOLETE)
+
+        # 5. Provider HTTPError retries safely without leaking API key
+        err_job = EmailOutboxJob.objects.create(
+            event_key="err_resend_1",
+            event_type="BOOKING_APPROVED",
+            recipient_email="real.user@company.io",
+            subject="Retry",
+            text_body="txt",
+            html_body="<p>html</p>",
+        )
+        http_err = urllib.error.HTTPError(
+            "https://api.resend.com/emails", 502, "Bad Gateway", {}, None
+        )
+        with patch("urllib.request.urlopen", side_effect=http_err):
+            st_err = process_email_outbox(batch_size=10)
+        self.assertEqual(st_err["retried"], 1)
+        err_job.refresh_from_db()
+        self.assertEqual(err_job.status, EmailOutboxJob.Status.PENDING)
+        self.assertNotIn("re_test_secret_key", err_job.last_error)
+
+    @override_settings(MAILERS=LOCMEM_MAILERS)
+    def test_run_scheduled_tasks_command(self):
+        mail.outbox = []
+        call_command("run_scheduled_tasks")

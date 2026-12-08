@@ -1,5 +1,8 @@
 import html
+import json
 import logging
+import urllib.error
+import urllib.request
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -24,6 +27,90 @@ logger = logging.getLogger(__name__)
 DHAKA_TZ = ZoneInfo("Asia/Dhaka")
 ALLOWED_REMINDER_LEADS = (1440, 60, 30, 10)
 ABANDONED_LOCK_MINUTES = 5
+RESERVED_FAKE_DOMAINS = (
+    "example.com",
+    "example.org",
+    "example.net",
+    "test.com",
+    "localhost",
+)
+
+
+def _is_blocked_fake_email(addr: str) -> bool:
+    domain = addr.rsplit("@", 1)[-1].strip().lower()
+    return (
+        domain in RESERVED_FAKE_DOMAINS
+        or domain.endswith(".invalid")
+        or domain.endswith(".local")
+        or domain.endswith(".example")
+    )
+
+
+def _resolve_delivery_recipient(raw_email: str) -> tuple[str | None, str | None]:
+    override = (getattr(settings, "EMAIL_TEST_RECIPIENT_OVERRIDE", "") or "").strip()
+    target = override if (override and _is_valid_email(override)) else raw_email.strip()
+    provider = (getattr(settings, "EMAIL_PROVIDER", "django") or "django").strip().lower()
+
+    if not override and provider == "resend" and _is_blocked_fake_email(target):
+        return None, "Skipped: reserved/fake recipient domain blocked."
+
+    allowlist = [
+        e.strip().lower()
+        for e in (getattr(settings, "EMAIL_ALLOWED_RECIPIENTS", []) or [])
+        if e.strip()
+    ]
+    if allowlist and target.lower() not in allowlist:
+        return None, "Skipped: recipient not in EMAIL_ALLOWED_RECIPIENTS."
+    return target, None
+
+
+def _send_via_resend(
+    *,
+    from_email: str,
+    to_email: str,
+    subject: str,
+    text_body: str,
+    html_body: str,
+    idempotency_key: str,
+) -> str | None:
+    api_key = (getattr(settings, "RESEND_API_KEY", "") or "").strip()
+    if not api_key:
+        raise RuntimeError("RESEND_API_KEY is not configured.")
+    api_url = (
+        getattr(settings, "RESEND_API_URL", "https://api.resend.com/emails")
+        or "https://api.resend.com/emails"
+    ).strip()
+    timeout_sec = int(getattr(settings, "EMAIL_TIMEOUT_SECONDS", 10) or 10)
+
+    payload = json.dumps(
+        {
+            "from": from_email,
+            "to": [to_email],
+            "subject": subject,
+            "text": text_body,
+            "html": html_body,
+        }
+    ).encode("utf-8")
+    req = urllib.request.Request(
+        api_url,
+        data=payload,
+        method="POST",
+        headers={
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+            "Idempotency-Key": idempotency_key[:256],
+            "User-Agent": "MeetingRoomBookingSystem/1.0",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+            data = json.loads(raw) if raw else {}
+            return str(data.get("id") or "") or None
+    except urllib.error.HTTPError as exc:
+        raise RuntimeError(f"Resend HTTP {exc.code}") from None
+    except urllib.error.URLError as exc:
+        raise RuntimeError(f"Resend network error: {exc.reason}") from None
 
 
 def get_or_create_email_reminder_settings() -> EmailReminderSettings:
@@ -556,8 +643,25 @@ def process_email_outbox(*, batch_size: int = 50, now=None) -> dict:
         return stats
 
     from_email = getattr(settings, "DEFAULT_FROM_EMAIL", "noreply@meetingroom.local")
+    provider = (getattr(settings, "EMAIL_PROVIDER", "django") or "django").strip().lower()
+    min_created_raw = (getattr(settings, "EMAIL_MIN_CREATED_AT", "") or "").strip()
+    min_created_dt = None
+    if min_created_raw:
+        try:
+            min_created_dt = datetime.fromisoformat(min_created_raw.replace("Z", "+00:00"))
+        except ValueError:
+            min_created_dt = None
+
     for job_id in claimed_ids:
         job = EmailOutboxJob.objects.select_related("booking", "recipient_user").get(id=job_id)
+
+        if min_created_dt is not None and job.created_at < min_created_dt:
+            job.status = EmailOutboxJob.Status.OBSOLETE
+            job.locked_at = None
+            job.last_error = "Skipped: queued before EMAIL_MIN_CREATED_AT cutover."
+            job.save(update_fields=["status", "locked_at", "last_error", "updated_at"])
+            stats["obsolete"] += 1
+            continue
 
         # Revalidate reminders against current booking state before sending
         if job.category == EmailOutboxJob.Category.REMINDER:
@@ -581,20 +685,45 @@ def process_email_outbox(*, batch_size: int = 50, now=None) -> dict:
                 stats["obsolete"] += 1
                 continue
 
+        target_email, skip_reason = _resolve_delivery_recipient(job.recipient_email)
+        if target_email is None:
+            job.status = EmailOutboxJob.Status.OBSOLETE
+            job.locked_at = None
+            job.last_error = skip_reason or "Skipped by recipient policy."
+            job.save(update_fields=["status", "locked_at", "last_error", "updated_at"])
+            stats["obsolete"] += 1
+            continue
+
         try:
-            msg = EmailMultiAlternatives(
-                subject=job.subject,
-                body=job.text_body,
-                from_email=from_email,
-                to=[job.recipient_email],
-            )
-            msg.attach_alternative(job.html_body, "text/html")
-            msg.send(fail_silently=False)
+            if provider == "resend":
+                provider_id = _send_via_resend(
+                    from_email=from_email,
+                    to_email=target_email,
+                    subject=job.subject,
+                    text_body=job.text_body,
+                    html_body=job.html_body,
+                    idempotency_key=job.event_key,
+                )
+                note = (
+                    f"Accepted by Resend (id={provider_id})"
+                    if provider_id
+                    else "Accepted by Resend"
+                )
+            else:
+                msg = EmailMultiAlternatives(
+                    subject=job.subject,
+                    body=job.text_body,
+                    from_email=from_email,
+                    to=[target_email],
+                )
+                msg.attach_alternative(job.html_body, "text/html")
+                msg.send(fail_silently=False)
+                note = ""
 
             job.status = EmailOutboxJob.Status.SENT
             job.sent_at = timezone.now()
             job.locked_at = None
-            job.last_error = ""
+            job.last_error = note[:240]
             job.save(update_fields=["status", "sent_at", "locked_at", "last_error", "updated_at"])
             stats["sent"] += 1
         except Exception as exc:
