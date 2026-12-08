@@ -4,9 +4,10 @@ A Django REST Framework (DRF) backend service for managing meeting room schedule
 
 ## Technology Stack
 
-- **Framework:** Python 3.15, Django 6.1, Django REST Framework
+- **Framework:** Python 3.13+ (Render Linux: `PYTHON_VERSION=3.13.5`; local dev verified on Python 3.15), Django 6.1, Django REST Framework
 - **Authentication:** SimpleJWT (`VersionedJWTAuthentication` with `token_version` invalidation) + `TokenVerificationMiddleware`
-- **Database:** PostgreSQL (configured via environment variables)
+- **Database:** PostgreSQL (local PostgreSQL via `DB_*` or Neon PostgreSQL via `DATABASE_URL`)
+- **Production & Exports:** Gunicorn, WhiteNoise, `dj-database-url`, `django-cors-headers`, `openpyxl`, `reportlab`
 - **Linting:** Ruff (`ruff check .`)
 
 ## Local Setup & Environment Variables
@@ -118,6 +119,34 @@ All responses use `{"status": "success" | "error", "data": {...}, "message": "..
 | `GET` | `/api/admin/email-status/` | `ADMIN` | View `EmailOutboxJob` counts by status & recent sanitized failures |
 | `GET` / `PATCH` | `/api/auth/email-preferences/` | Authenticated | Toggle personal `email_reminders_enabled` preference |
 
+### Representative API Examples
+
+- **Login (`POST /api/auth/login/`)**:
+  ```json
+  // Request
+  { "username": "<username>", "password": "<password>" }
+  // Response (200 OK)
+  { "status": "success", "data": { "access_token": "<jwt>", "refresh_token": "<jwt>", "user": { "id": 1, "role": "TEAM_MEMBER", "team_id": 2 } }, "message": "Login successful." }
+  ```
+- **Create Booking (`POST /api/bookings/`)**:
+  ```json
+  // Request
+  { "purpose": "Sprint Planning", "start_time": "2026-12-10T04:00:00Z", "end_time": "2026-12-10T05:00:00Z", "notes": "Quarterly review" }
+  // Response (201 Created, or 409 Conflict on overlap with an APPROVED booking)
+  { "status": "success", "data": { "booking": { "id": 42, "status": "PENDING" } }, "message": "Booking request submitted successfully and is pending approval." }
+  ```
+- **Approve Reschedule w/ Conflict Resolution (`POST /api/admin/reschedule-requests/<req_id>/approve/`)**:
+  ```json
+  // Request
+  { "reason": "Executive review priority", "preview_hash": "<hash-from-preview>", "resolutions": [{ "booking_id": 15, "action": "SHIFT", "new_start_time": "2026-12-10T07:00:00Z", "new_end_time": "2026-12-10T08:00:00Z", "reason": "Shifted" }] }
+  ```
+| `GET` | `/api/admin/analytics/` | `ADMIN` | Analytics summary, status/team/daily/peak-hour breakdowns, & utilization (`preset`, `start_date`, `end_date`, `team_id`) |
+| `GET` / `PUT` / `PATCH` | `/api/admin/analytics/policy/` | `ADMIN` | Configure office operating hours, working days (`0=Mon..6=Sun`), & holidays for room utilization |
+| `GET` | `/api/admin/analytics/export/` | `ADMIN` | Download filtered analytics report (`export_format=csv\|xlsx\|pdf`) with formula-injection protection |
+| `GET` / `PUT` / `PATCH` | `/api/admin/email-settings/` | `ADMIN` | Configure meeting reminder lead times (`1440`, `60`, `30`, `10` min) & catch-up window |
+| `GET` | `/api/admin/email-status/` | `ADMIN` | View `EmailOutboxJob` counts by status & recent sanitized failures |
+| `GET` / `PATCH` | `/api/auth/email-preferences/` | Authenticated | Toggle personal `email_reminders_enabled` preference |
+
 ## Analytics & Reports
 
 - **Date Boundaries**: All presets (`today`, `this_week`, `this_month`, `last_month`, `custom` up to 366 days) use `Asia/Dhaka` calendar boundaries.
@@ -150,8 +179,22 @@ python manage.py makemigrations --check --dry-run
 python manage.py test
 ```
 
-## Production Deployment Notes
+## Verification Status
 
-- **Recommended Architecture (Same-Origin Reverse Proxy):** Serve the built frontend static files (`dist/`) and proxy `/api/` to Gunicorn (`gunicorn core.wsgi:application`) behind Nginx/Caddy on the same HTTPS origin (no cross-origin CORS needed).
-- **Separate-Origin Deployment:** Requires adding `django-cors-headers` with explicit allowed origins (never wildcard `*`).
-- **Pre-launch Steps:** Set `DEBUG=False`, a >=50-char random `SECRET_KEY`, `ALLOWED_HOSTS`, `CSRF_TRUSTED_ORIGINS`, HTTPS/HSTS env flags, `EMAIL_BACKEND`/`EMAIL_HOST`, run `python manage.py migrate`, `python manage.py collectstatic --noinput`, and `python manage.py check --deploy`. Schedule `pg_dump` backups and `python manage.py cleanup_rate_limits`.
+- **Automated Backend Suite**: `244/244` tests passing (`python manage.py test`), `ruff check .` clean, `manage.py check` (`0` issues), `makemigrations --check --dry-run` clean.
+- **Live Staging Verification**: Render + Neon connectivity, auth/RBAC, booking/rescheduling/priority conflict resolution, lifecycle & notifications, analytics & CSV/XLSX/PDF exports, Resend email delivery, `EMAIL_MIN_CREATED_AT` cutover, 30-min reminders, and manual `run_scheduled_tasks` verified on `https://meeting-room-booking-api-54mr.onrender.com`.
+- **Pending Production Requirements**: Verified Resend sender domain (`DEFAULT_FROM_EMAIL`), removal of staging-only recipient allowlists (`EMAIL_ALLOWED_RECIPIENTS`/`EMAIL_TEST_RECIPIENT_OVERRIDE`), automatic Render Cron (`*/5 * * * *`) subject to budget approval, and Neon backup/PITR retention verification.
+
+## Render + Neon Deployment & Handover Notes
+
+- **Build & Start Commands**:
+  - Build: `bash build.sh` (verifies `DATABASE_URL`, installs `requirements.txt`, runs `collectstatic --no-input` and `migrate --no-input`)
+  - Start: `gunicorn core.wsgi:application --bind 0.0.0.0:$PORT --workers 2 --threads 2 --timeout 60`
+  - Health Check: `/api/health/`
+- **Required Staging/Prod Env Vars**: `PYTHON_VERSION=3.13.5`, `DEBUG=False`, `SECRET_KEY`, `DATABASE_URL` (Neon SSL URL), `ALLOWED_HOSTS`, `RENDER_EXTERNAL_HOSTNAME`, `CORS_ALLOWED_ORIGINS=https://meeting-room-booking-9z6j.onrender.com`, `CSRF_TRUSTED_ORIGINS`, `SECURE_SSL_REDIRECT=True`, `SESSION_COOKIE_SECURE=True`, `CSRF_COOKIE_SECURE=True`, `SECURE_HSTS_SECONDS=31536000`, `TRUST_PROXY_SSL_HEADER=True`, `APP_BASE_URL`, `EMAIL_PROVIDER=resend` (or `django`), `RESEND_API_KEY`, `DEFAULT_FROM_EMAIL`.
+- **Render Cron Job (Optional Paid Add-on)**: Schedule `*/5 * * * *`, build `pip install -r requirements.txt`, run `bash cron.sh` (no `migrate` per run).
+- **Known Limitations & Troubleshooting**:
+  - Render Free instances sleep after ~15 min inactivity (first request wakes with a brief cold-start delay).
+  - Never commit `.env`; keep local `DATABASE_URL` unset when running `manage.py test` against local PostgreSQL.
+  - Creating a staging Admin on Neon requires setting `role=User.Role.ADMIN` explicitly (default `createsuperuser` sets `TEAM_MEMBER`).
+  - See [SUPERVISOR_DEMO.md](SUPERVISOR_DEMO.md) for the live demonstration checklist.
