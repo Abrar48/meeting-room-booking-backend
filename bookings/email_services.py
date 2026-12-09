@@ -555,6 +555,7 @@ def enqueue_due_reminders(*, now=None, batch_size: int = 200) -> int:
         Booking.objects.select_related("team", "requester")
         .filter(
             status=Booking.Status.APPROVED,
+            actual_start_time__isnull=True,
             actual_finish_time__isnull=True,
             start_time__gt=current_time,
             start_time__lte=current_time + timedelta(minutes=max_lead),
@@ -669,6 +670,7 @@ def process_email_outbox(*, batch_size: int = 50, now=None) -> dict:
             is_valid = bool(
                 b is not None
                 and b.status == Booking.Status.APPROVED
+                and b.actual_start_time is None
                 and b.actual_finish_time is None
                 and b.start_time > current_time
                 and (

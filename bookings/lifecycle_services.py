@@ -105,15 +105,18 @@ def _resolve_early_finish_scheduled_end(booking: Booking):
 def compute_booking_lifecycle_summary(booking: Booking, *, now=None) -> dict:
     """Centralized authoritative lifecycle/display status & time-tracking calculation."""
     current_time = now or timezone.now()
+    effective_sched_start = booking.scheduled_start_before_early_start or booking.start_time
 
     if booking.status != Booking.Status.APPROVED:
         return {
             "lifecycle_status": booking.status,
+            "effective_scheduled_start_time": effective_sched_start,
             "effective_scheduled_end_time": booking.end_time,
             "effective_completion_time": None,
             "completion_time_source": None,
             "actual_duration_minutes": None,
             "time_saved_minutes": None,
+            "started_early_minutes": None,
         }
 
     prior_sched_end = _resolve_early_finish_scheduled_end(booking)
@@ -158,13 +161,116 @@ def compute_booking_lifecycle_summary(booking: Booking, *, now=None) -> dict:
         if delta_secs >= 0:
             actual_duration_minutes = int(delta_secs // 60)
 
+    started_early_minutes = None
+    if booking.actual_start_time is not None and effective_sched_start > booking.actual_start_time:
+        started_early_minutes = max(
+            0, int((effective_sched_start - booking.actual_start_time).total_seconds() // 60)
+        )
+
     return {
         "lifecycle_status": lifecycle_status,
+        "effective_scheduled_start_time": effective_sched_start,
         "effective_scheduled_end_time": effective_sched_end,
         "effective_completion_time": completion_time,
         "completion_time_source": completion_source,
         "actual_duration_minutes": actual_duration_minutes,
         "time_saved_minutes": time_saved,
+        "started_early_minutes": started_early_minutes,
+    }
+
+
+def evaluate_start_eligibility(
+    booking: Booking,
+    *,
+    actor: User | None = None,
+    now=None,
+) -> dict:
+    """
+    Evaluate whether an approved booking can currently be started (on-time or early)
+    without any arbitrary early-start time limit.
+    """
+    from bookings.services import has_overlapping_booking
+
+    current_time = now or timezone.now()
+    is_early_start = current_time < booking.start_time
+
+    if booking.status != Booking.Status.APPROVED:
+        return {
+            "can_start": False,
+            "is_early_start": is_early_start,
+            "start_blocked_reason": "Only confirmed (APPROVED) bookings can be started.",
+        }
+
+    if booking.actual_finish_time is not None or booking.released_early:
+        return {
+            "can_start": False,
+            "is_early_start": is_early_start,
+            "start_blocked_reason": "This meeting has already finished.",
+        }
+
+    if booking.actual_start_time is not None:
+        return {
+            "can_start": False,
+            "is_early_start": False,
+            "start_blocked_reason": "This meeting has already started.",
+        }
+
+    if current_time >= booking.end_time:
+        return {
+            "can_start": False,
+            "is_early_start": False,
+            "start_blocked_reason": (
+                "Cannot start meeting because its scheduled window has expired."
+            ),
+        }
+
+    if actor is not None and actor.role != User.Role.ADMIN and booking.requester_id != actor.id:
+        return {
+            "can_start": False,
+            "is_early_start": is_early_start,
+            "start_blocked_reason": (
+                "Only the original requester or an administrator can start this meeting."
+            ),
+        }
+
+    active_other_exists = (
+        Booking.objects.filter(
+            status=Booking.Status.APPROVED,
+            actual_start_time__isnull=False,
+            actual_finish_time__isnull=True,
+            end_time__gt=current_time,
+        )
+        .exclude(id=booking.id)
+        .exists()
+    )
+    if active_other_exists:
+        return {
+            "can_start": False,
+            "is_early_start": is_early_start,
+            "start_blocked_reason": (
+                "Another meeting is currently in progress. "
+                "Finish it before starting a new meeting."
+            ),
+        }
+
+    if is_early_start and has_overlapping_booking(
+        start_time=current_time,
+        end_time=booking.end_time,
+        exclude_booking_id=booking.id,
+        lock_rows=False,
+    ):
+        return {
+            "can_start": False,
+            "is_early_start": True,
+            "start_blocked_reason": (
+                "Early start is unavailable because the room has a conflicting reservation."
+            ),
+        }
+
+    return {
+        "can_start": True,
+        "is_early_start": is_early_start,
+        "start_blocked_reason": None,
     }
 
 
@@ -406,12 +512,6 @@ def start_meeting(*, booking_id: int, actor: User, now=None) -> Booking:
             status_code=status.HTTP_400_BAD_REQUEST,
         )
 
-    if current_time < booking.start_time:
-        raise LifecycleRuleError(
-            "Meeting cannot be started before its scheduled start time.",
-            status_code=status.HTTP_400_BAD_REQUEST,
-        )
-
     if current_time >= booking.end_time:
         raise LifecycleRuleError(
             "Cannot start meeting because its scheduled window has expired.",
@@ -424,22 +524,65 @@ def start_meeting(*, booking_id: int, actor: User, now=None) -> Booking:
             status=Booking.Status.APPROVED,
             actual_start_time__isnull=False,
             actual_finish_time__isnull=True,
+            end_time__gt=current_time,
         )
         .exclude(id=booking.id)
         .first()
     )
     if active_other is not None:
         raise LifecycleRuleError(
-            f"Another meeting (#{active_other.id}) is currently in progress. "
+            "Another meeting is currently in progress. "
             "Finish it before starting a new meeting.",
             status_code=status.HTTP_409_CONFLICT,
         )
 
-    booking.actual_start_time = current_time
-    booking.save(update_fields=["actual_start_time", "updated_at"])
+    previous_start = booking.start_time
+    is_early_start = current_time < previous_start
 
+    if is_early_start:
+        from bookings.services import has_overlapping_booking
+
+        if has_overlapping_booking(
+            start_time=current_time,
+            end_time=booking.end_time,
+            exclude_booking_id=booking.id,
+            lock_rows=True,
+        ):
+            raise LifecycleRuleError(
+                "Early start is unavailable because the room has a conflicting reservation.",
+                status_code=status.HTTP_409_CONFLICT,
+            )
+
+        if booking.original_start_time is None:
+            booking.original_start_time = previous_start
+        if booking.original_end_time is None:
+            booking.original_end_time = booking.end_time
+        booking.scheduled_start_before_early_start = previous_start
+        booking.start_time = current_time
+        booking.actual_start_time = current_time
+        booking.save(
+            update_fields=[
+                "original_start_time",
+                "original_end_time",
+                "scheduled_start_before_early_start",
+                "start_time",
+                "actual_start_time",
+                "updated_at",
+            ]
+        )
+        early_mins = max(1, int((previous_start - current_time).total_seconds() // 60))
+        audit_action = BookingAuditLog.Action.EARLY_STARTED
+        audit_reason = f"Meeting started early ({early_mins}m before scheduled start)."
+    else:
+        booking.actual_start_time = current_time
+        booking.save(update_fields=["actual_start_time", "updated_at"])
+        audit_action = BookingAuditLog.Action.STARTED
+        audit_reason = "Meeting started."
+
+    from bookings.email_services import invalidate_pending_reminders_for_booking
     from bookings.reschedule_services import supersede_pending_reschedules_for_booking
 
+    invalidate_pending_reminders_for_booking(booking)
     supersede_pending_reschedules_for_booking(
         booking,
         actor=actor,
@@ -451,12 +594,16 @@ def start_meeting(*, booking_id: int, actor: User, now=None) -> Booking:
     BookingAuditLog.objects.create(
         booking=booking,
         actor=actor,
-        action=BookingAuditLog.Action.STARTED,
+        action=audit_action,
         previous_status=booking.status,
         new_status=booking.status,
-        original_start_time=booking.original_start_time or booking.start_time,
+        previous_start_time=previous_start,
+        previous_end_time=booking.end_time,
+        updated_start_time=booking.start_time,
+        updated_end_time=booking.end_time,
+        original_start_time=booking.original_start_time or previous_start,
         original_end_time=booking.original_end_time or booking.end_time,
-        reason="Meeting started.",
+        reason=audit_reason,
     )
 
     return booking

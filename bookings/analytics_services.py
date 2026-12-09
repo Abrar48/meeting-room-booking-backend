@@ -221,8 +221,10 @@ def compute_analytics_report(
         elif b.status == Booking.Status.AWAITING_RESCHEDULE:
             t_entry["awaiting_reschedule"] += 1
 
-        b_start_dhaka = b.start_time.astimezone(DHAKA_TZ)
-        b_end_dhaka = b.end_time.astimezone(DHAKA_TZ)
+        sched_start = b.scheduled_start_before_early_start or b.start_time
+        sched_end = b.scheduled_end_before_early_finish or b.end_time
+        b_start_dhaka = sched_start.astimezone(DHAKA_TZ)
+        b_end_dhaka = sched_end.astimezone(DHAKA_TZ)
         clipped_sched = _clip_interval(b_start_dhaka, b_end_dhaka, win_start, win_end)
 
         # Daily trend attribution by Asia/Dhaka start date (or clipped days)

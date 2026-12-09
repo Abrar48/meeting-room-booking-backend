@@ -119,9 +119,10 @@ class CurrentMeetingView(APIView):
         ).order_by("start_time")
         if active_booking is not None:
             upcoming_qs = upcoming_qs.exclude(id=active_booking.id)
-        upcoming_booking = upcoming_qs.first()
+        upcoming_list = list(upcoming_qs[:5])
+        upcoming_booking = upcoming_list[0] if upcoming_list else None
 
-        ctx = {"now": now_utc}
+        ctx = {"now": now_utc, "actor": user}
         return api_response(
             status_text="success",
             message="Current meeting status retrieved successfully.",
@@ -137,6 +138,9 @@ class CurrentMeetingView(APIView):
                     if upcoming_booking is not None
                     else None
                 ),
+                "upcoming_meetings": BookingDetailSerializer(
+                    upcoming_list, many=True, context=ctx
+                ).data,
                 "policies": _policies_payload(),
             },
             status_code=status.HTTP_200_OK,
@@ -165,7 +169,7 @@ class StartMeetingView(APIView):
             data={
                 "server_time": now_utc.isoformat(),
                 "booking": BookingDetailSerializer(
-                    booking, context={"now": now_utc}
+                    booking, context={"now": now_utc, "actor": request.user}
                 ).data,
             },
             status_code=status.HTTP_200_OK,
@@ -199,7 +203,7 @@ class FinishMeetingView(APIView):
             data={
                 "server_time": now_utc.isoformat(),
                 "booking": BookingDetailSerializer(
-                    booking, context={"now": now_utc}
+                    booking, context={"now": now_utc, "actor": request.user}
                 ).data,
             },
             status_code=status.HTTP_200_OK,

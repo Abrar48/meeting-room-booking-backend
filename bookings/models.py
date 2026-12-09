@@ -31,6 +31,7 @@ class Booking(models.Model):
     original_end_time = models.DateTimeField(null=True, blank=True)
     actual_start_time = models.DateTimeField(null=True, blank=True)
     actual_finish_time = models.DateTimeField(null=True, blank=True)
+    scheduled_start_before_early_start = models.DateTimeField(null=True, blank=True)
     scheduled_end_before_early_finish = models.DateTimeField(null=True, blank=True)
     released_early = models.BooleanField(default=False)
     cumulative_extension_minutes = models.PositiveIntegerField(default=0)
@@ -197,6 +198,7 @@ class BookingAuditLog(models.Model):
         CANCELLED = "CANCELLED", "Cancelled"
         REASSIGNED = "REASSIGNED", "Reassigned"
         STARTED = "STARTED", "Started"
+        EARLY_STARTED = "EARLY_STARTED", "Early Started"
         FINISHED = "FINISHED", "Finished"
         EARLY_FINISHED = "EARLY_FINISHED", "Early Finished"
         EXTENSION_REQUESTED = "EXTENSION_REQUESTED", "Extension Requested"

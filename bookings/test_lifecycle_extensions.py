@@ -1218,3 +1218,325 @@ class MeetingLifecycleStatusAndTimeTrackingTests(APITestCase):
         self.assertIsNone(hist_summary["effective_completion_time"])
 
 
+class SmartEarlyStartTests(APITestCase):
+    def setUp(self):
+        self.team_a = Team.objects.create(name="Early Alpha")
+        self.team_b = Team.objects.create(name="Early Beta")
+        self.admin = User.objects.create_user(
+            username="early_admin",
+            email="early_admin@example.com",
+            password="Password123!",
+            role=User.Role.ADMIN,
+        )
+        self.member_a = User.objects.create_user(
+            username="early_member_a",
+            email="early_member_a@example.com",
+            password="Password123!",
+            role=User.Role.TEAM_MEMBER,
+            team=self.team_a,
+        )
+        self.member_b = User.objects.create_user(
+            username="early_member_b",
+            email="early_member_b@example.com",
+            password="Password123!",
+            role=User.Role.TEAM_MEMBER,
+            team=self.team_b,
+        )
+
+    def _make(self, *, team=None, requester=None, start, end, st=Booking.Status.APPROVED, **kw):
+        t = team or self.team_a
+        r = requester or self.member_a
+        return Booking.objects.create(
+            team=t,
+            requester=r,
+            purpose="Early Start Test Meeting",
+            start_time=start,
+            end_time=end,
+            original_start_time=start,
+            original_end_time=end,
+            status=st,
+            **kw,
+        )
+
+    def test_unrestricted_early_start_5m_30m_hours_and_multi_day(self):
+        from bookings.lifecycle_services import compute_booking_lifecycle_summary, start_meeting
+
+        now = timezone.now()
+        for delta in (
+            timedelta(minutes=5),
+            timedelta(minutes=30),
+            timedelta(hours=4),
+            timedelta(days=1, hours=3),
+        ):
+            Booking.objects.all().delete()
+            sched_start = now + delta
+            sched_end = sched_start + timedelta(hours=1)
+            b = self._make(start=sched_start, end=sched_end)
+
+            client = APIClient()
+            client.force_authenticate(user=self.member_a)
+            r_cur = client.get("/api/bookings/current-meeting/")
+            self.assertEqual(r_cur.status_code, status.HTTP_200_OK)
+            up = r_cur.data["data"]["upcoming_meeting"]
+            self.assertTrue(up["can_start"])
+            self.assertTrue(up["is_early_start"])
+
+            started = start_meeting(booking_id=b.id, actor=self.member_a, now=now)
+            self.assertEqual(started.actual_start_time, now)
+            self.assertEqual(started.start_time, now)
+            self.assertEqual(started.end_time, sched_end)
+            self.assertEqual(started.original_start_time, sched_start)
+            self.assertEqual(started.original_end_time, sched_end)
+            self.assertEqual(started.scheduled_start_before_early_start, sched_start)
+
+            summary = compute_booking_lifecycle_summary(started, now=now + timedelta(minutes=1))
+            self.assertEqual(summary["lifecycle_status"], "IN_PROGRESS")
+            self.assertEqual(
+                summary["started_early_minutes"],
+                int(delta.total_seconds() // 60),
+            )
+            self.assertTrue(
+                BookingAuditLog.objects.filter(
+                    booking=started, action=BookingAuditLog.Action.EARLY_STARTED
+                ).exists()
+            )
+
+    def test_conflict_blocking_pending_allowed_and_release_unblocks(self):
+        from bookings.lifecycle_services import evaluate_start_eligibility, start_meeting
+
+        now = timezone.now()
+        target = self._make(
+            start=now + timedelta(hours=3),
+            end=now + timedelta(hours=4),
+        )
+        # Pending request in between must NOT block early start
+        self._make(
+            team=self.team_b,
+            requester=self.member_b,
+            start=now + timedelta(minutes=30),
+            end=now + timedelta(hours=1),
+            st=Booking.Status.PENDING,
+        )
+        elig = evaluate_start_eligibility(target, actor=self.member_a, now=now)
+        self.assertTrue(elig["can_start"])
+
+        # Intervening confirmed reservation blocks early start even though room is currently empty
+        intervening = self._make(
+            team=self.team_b,
+            requester=self.member_b,
+            start=now + timedelta(minutes=40),
+            end=now + timedelta(minutes=50),
+        )
+        elig2 = evaluate_start_eligibility(target, actor=self.member_a, now=now)
+        self.assertFalse(elig2["can_start"])
+        self.assertIn("conflicting reservation", elig2["start_blocked_reason"].lower())
+        with self.assertRaises(Exception):
+            start_meeting(booking_id=target.id, actor=self.member_a, now=now)
+
+        # Cancel intervening and add an active meeting currently occupying the room
+        intervening.status = Booking.Status.CANCELLED
+        intervening.save(update_fields=["status"])
+        occupying = self._make(
+            team=self.team_b,
+            requester=self.member_b,
+            start=now - timedelta(minutes=20),
+            end=now + timedelta(minutes=40),
+            actual_start_time=now - timedelta(minutes=15),
+        )
+        elig3 = evaluate_start_eligibility(target, actor=self.member_a, now=now)
+        self.assertFalse(elig3["can_start"])
+
+        # Finish occupying meeting early -> releases room -> target can now start early
+        b_client = APIClient()
+        b_client.force_authenticate(user=self.member_b)
+        self.assertEqual(
+            b_client.post(f"/api/bookings/{occupying.id}/finish/").status_code,
+            status.HTTP_200_OK,
+        )
+        a_client = APIClient()
+        a_client.force_authenticate(user=self.member_a)
+        r_start = a_client.post(f"/api/bookings/{target.id}/start/")
+        self.assertEqual(r_start.status_code, status.HTTP_200_OK)
+        self.assertEqual(r_start.data["data"]["booking"]["lifecycle_status"], "IN_PROGRESS")
+
+    def test_permissions_invalid_statuses_duplicates_and_early_finish_after_early_start(self):
+        from bookings.lifecycle_services import compute_booking_lifecycle_summary, start_meeting
+
+        now = timezone.now()
+        sched_start = now + timedelta(minutes=90)
+        sched_end = now + timedelta(minutes=150)
+        b = self._make(start=sched_start, end=sched_end)
+        pending_b = self._make(
+            start=now + timedelta(hours=5),
+            end=now + timedelta(hours=6),
+            st=Booking.Status.PENDING,
+        )
+
+        # Unauthorized other team cannot start
+        b_client = APIClient()
+        b_client.force_authenticate(user=self.member_b)
+        self.assertEqual(
+            b_client.post(f"/api/bookings/{b.id}/start/").status_code,
+            status.HTTP_403_FORBIDDEN,
+        )
+
+        # Invalid status (PENDING) cannot start
+        a_client = APIClient()
+        a_client.force_authenticate(user=self.member_a)
+        self.assertEqual(
+            a_client.post(f"/api/bookings/{pending_b.id}/start/").status_code,
+            status.HTTP_400_BAD_REQUEST,
+        )
+
+        # Start early at `now`
+        started = start_meeting(booking_id=b.id, actor=self.member_a, now=now)
+        # Duplicate start rejected
+        with self.assertRaises(Exception):
+            start_meeting(booking_id=b.id, actor=self.member_a, now=now + timedelta(minutes=1))
+
+        # Occupied interval blocks another booking approval in [now, sched_end)
+        competing = self._make(
+            team=self.team_b,
+            requester=self.member_b,
+            start=now + timedelta(minutes=20),
+            end=now + timedelta(minutes=50),
+            st=Booking.Status.PENDING,
+        )
+        admin_client = APIClient()
+        admin_client.force_authenticate(user=self.admin)
+        self.assertEqual(
+            admin_client.patch(f"/api/admin/bookings/{competing.id}/approve/").status_code,
+            status.HTTP_409_CONFLICT,
+        )
+
+        # Natural completion after early start
+        nat_summary = compute_booking_lifecycle_summary(
+            started, now=sched_end + timedelta(minutes=1)
+        )
+        self.assertEqual(nat_summary["lifecycle_status"], "FINISHED")
+        self.assertEqual(nat_summary["actual_duration_minutes"], 150)
+
+        # Early finish after early start releases room and preserves minutes saved
+        from bookings.lifecycle_services import finish_meeting
+
+        finish_at = sched_end - timedelta(minutes=20)
+        finished = finish_meeting(booking_id=b.id, actor=self.member_a, now=finish_at)
+        fin_summary = compute_booking_lifecycle_summary(finished, now=finish_at)
+        self.assertEqual(fin_summary["lifecycle_status"], "EARLY_FINISHED")
+        self.assertEqual(fin_summary["time_saved_minutes"], 20)
+        self.assertEqual(fin_summary["started_early_minutes"], 90)
+        self.assertEqual(fin_summary["actual_duration_minutes"], 130)
+
+        # Competing slot after finish_at is now free for approval
+        competing2 = self._make(
+            team=self.team_b,
+            requester=self.member_b,
+            start=finish_at + timedelta(minutes=5),
+            end=sched_end,
+            st=Booking.Status.PENDING,
+        )
+        self.assertEqual(
+            admin_client.patch(f"/api/admin/bookings/{competing2.id}/approve/").status_code,
+            status.HTTP_200_OK,
+        )
+
+    def test_analytics_and_reminders_compatible_with_early_start(self):
+        from bookings.email_services import enqueue_due_reminders
+        from bookings.lifecycle_services import start_meeting
+
+        now = timezone.now()
+        sched_start = now + timedelta(minutes=20)
+        sched_end = now + timedelta(minutes=80)
+        b = self._make(start=sched_start, end=sched_end)
+
+        # Start early 20m before scheduled start -> reminder must NOT queue
+        start_meeting(booking_id=b.id, actor=self.member_a, now=now)
+        self.assertEqual(enqueue_due_reminders(now=now + timedelta(minutes=10)), 0)
+
+        # Reservation-based analytics preserves scheduled duration (60m = 1.0h), not 80m
+        admin_client = APIClient()
+        admin_client.force_authenticate(user=self.admin)
+        r_analytics = admin_client.get("/api/admin/analytics/?preset=today")
+        self.assertEqual(r_analytics.status_code, status.HTTP_200_OK)
+        self.assertEqual(r_analytics.data["data"]["summary"]["scheduled_reserved_hours"], 1.0)
+
+
+class SmartEarlyStartConcurrencyTests(TransactionTestCase):
+    def setUp(self):
+        self.team_a = Team.objects.create(name="Conc Early A")
+        self.team_b = Team.objects.create(name="Conc Early B")
+        self.admin = User.objects.create_user(
+            username="conc_early_admin",
+            email="conc_early_admin@example.com",
+            password="Password123!",
+            role=User.Role.ADMIN,
+        )
+        self.member_a = User.objects.create_user(
+            username="conc_early_a",
+            email="conc_early_a@example.com",
+            password="Password123!",
+            role=User.Role.TEAM_MEMBER,
+            team=self.team_a,
+        )
+        self.member_b = User.objects.create_user(
+            username="conc_early_b",
+            email="conc_early_b@example.com",
+            password="Password123!",
+            role=User.Role.TEAM_MEMBER,
+            team=self.team_b,
+        )
+
+    def test_concurrent_early_start_and_approval_race(self):
+        now = timezone.now()
+        b1 = Booking.objects.create(
+            team=self.team_a,
+            requester=self.member_a,
+            purpose="Conc Early 1",
+            start_time=now + timedelta(hours=2),
+            end_time=now + timedelta(hours=3),
+            original_start_time=now + timedelta(hours=2),
+            original_end_time=now + timedelta(hours=3),
+            status=Booking.Status.APPROVED,
+        )
+        pending_gap = Booking.objects.create(
+            team=self.team_b,
+            requester=self.member_b,
+            purpose="Conc Gap Approval",
+            start_time=now + timedelta(minutes=30),
+            end_time=now + timedelta(minutes=90),
+            original_start_time=now + timedelta(minutes=30),
+            original_end_time=now + timedelta(minutes=90),
+            status=Booking.Status.PENDING,
+        )
+        barrier = Barrier(2)
+
+        def do_early_start():
+            connection.close()
+            try:
+                client = APIClient()
+                client.force_authenticate(user=self.member_a)
+                barrier.wait(timeout=5)
+                return client.post(f"/api/bookings/{b1.id}/start/").status_code
+            finally:
+                connections.close_all()
+
+        def do_approve_gap():
+            connection.close()
+            try:
+                client = APIClient()
+                client.force_authenticate(user=self.admin)
+                barrier.wait(timeout=5)
+                return client.patch(f"/api/admin/bookings/{pending_gap.id}/approve/").status_code
+            finally:
+                connections.close_all()
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            f1 = pool.submit(do_early_start)
+            f2 = pool.submit(do_approve_gap)
+            r_start = f1.result()
+            r_app = f2.result()
+
+        self.assertEqual(sorted([r_start, r_app]), [200, 409])
+
+
+

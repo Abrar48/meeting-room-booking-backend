@@ -4,6 +4,7 @@ from rest_framework import serializers
 from accounts.models import User
 from bookings.lifecycle_services import (
     compute_booking_lifecycle_summary,
+    evaluate_start_eligibility,
     get_booking_lifecycle_state,
 )
 from bookings.models import (
@@ -154,11 +155,13 @@ class MeetingExtensionSerializer(serializers.ModelSerializer):
 
 class LifecycleTrackingFieldsMixin(serializers.Serializer):
     lifecycle_status = serializers.SerializerMethodField()
+    effective_scheduled_start_time = serializers.SerializerMethodField()
     effective_scheduled_end_time = serializers.SerializerMethodField()
     effective_completion_time = serializers.SerializerMethodField()
     completion_time_source = serializers.SerializerMethodField()
     actual_duration_minutes = serializers.SerializerMethodField()
     time_saved_minutes = serializers.SerializerMethodField()
+    started_early_minutes = serializers.SerializerMethodField()
 
     def _lifecycle_summary(self, obj: Booking) -> dict:
         cache = getattr(self, "_lifecycle_summary_cache", None)
@@ -174,6 +177,9 @@ class LifecycleTrackingFieldsMixin(serializers.Serializer):
     def get_lifecycle_status(self, obj: Booking) -> str:
         return self._lifecycle_summary(obj)["lifecycle_status"]
 
+    def get_effective_scheduled_start_time(self, obj: Booking):
+        return self._lifecycle_summary(obj)["effective_scheduled_start_time"]
+
     def get_effective_scheduled_end_time(self, obj: Booking):
         return self._lifecycle_summary(obj)["effective_scheduled_end_time"]
 
@@ -188,6 +194,9 @@ class LifecycleTrackingFieldsMixin(serializers.Serializer):
 
     def get_time_saved_minutes(self, obj: Booking):
         return self._lifecycle_summary(obj)["time_saved_minutes"]
+
+    def get_started_early_minutes(self, obj: Booking):
+        return self._lifecycle_summary(obj)["started_early_minutes"]
 
 
 class PublicScheduleBookingSerializer(LifecycleTrackingFieldsMixin, serializers.ModelSerializer):
@@ -210,16 +219,19 @@ class PublicScheduleBookingSerializer(LifecycleTrackingFieldsMixin, serializers.
             "actual_start_time",
             "actual_finish_time",
             "released_early",
+            "scheduled_start_before_early_start",
             "scheduled_end_before_early_finish",
             "cumulative_extension_minutes",
             "rescheduled_count",
             "lifecycle_state",
             "lifecycle_status",
+            "effective_scheduled_start_time",
             "effective_scheduled_end_time",
             "effective_completion_time",
             "completion_time_source",
             "actual_duration_minutes",
             "time_saved_minutes",
+            "started_early_minutes",
             "has_pending_extension",
             "status",
         )
@@ -290,6 +302,9 @@ class BookingDetailSerializer(LifecycleTrackingFieldsMixin, serializers.ModelSer
     latest_extension = serializers.SerializerMethodField()
     pending_reschedule = serializers.SerializerMethodField()
     latest_reschedule = serializers.SerializerMethodField()
+    can_start = serializers.SerializerMethodField()
+    is_early_start = serializers.SerializerMethodField()
+    start_blocked_reason = serializers.SerializerMethodField()
 
     class Meta:
         model = Booking
@@ -307,16 +322,22 @@ class BookingDetailSerializer(LifecycleTrackingFieldsMixin, serializers.ModelSer
             "actual_start_time",
             "actual_finish_time",
             "released_early",
+            "scheduled_start_before_early_start",
             "scheduled_end_before_early_finish",
             "cumulative_extension_minutes",
             "rescheduled_count",
             "lifecycle_state",
             "lifecycle_status",
+            "effective_scheduled_start_time",
             "effective_scheduled_end_time",
             "effective_completion_time",
             "completion_time_source",
             "actual_duration_minutes",
             "time_saved_minutes",
+            "started_early_minutes",
+            "can_start",
+            "is_early_start",
+            "start_blocked_reason",
             "pending_extension",
             "latest_extension",
             "pending_reschedule",
@@ -331,6 +352,28 @@ class BookingDetailSerializer(LifecycleTrackingFieldsMixin, serializers.ModelSer
 
     def get_lifecycle_state(self, obj: Booking) -> str:
         return get_booking_lifecycle_state(obj, now=self.context.get("now") or timezone.now())
+
+    def _start_eligibility(self, obj: Booking) -> dict:
+        cache = getattr(self, "_start_eligibility_cache", None)
+        if cache is None:
+            cache = {}
+            self._start_eligibility_cache = cache
+        if obj.id not in cache:
+            cache[obj.id] = evaluate_start_eligibility(
+                obj,
+                actor=self.context.get("actor"),
+                now=self.context.get("now") or timezone.now(),
+            )
+        return cache[obj.id]
+
+    def get_can_start(self, obj: Booking) -> bool:
+        return self._start_eligibility(obj)["can_start"]
+
+    def get_is_early_start(self, obj: Booking) -> bool:
+        return self._start_eligibility(obj)["is_early_start"]
+
+    def get_start_blocked_reason(self, obj: Booking):
+        return self._start_eligibility(obj)["start_blocked_reason"]
 
     def get_pending_extension(self, obj: Booking):
         ext = _get_pending_extension(obj)
@@ -380,16 +423,19 @@ class AdminBookingListSerializer(LifecycleTrackingFieldsMixin, serializers.Model
             "actual_start_time",
             "actual_finish_time",
             "released_early",
+            "scheduled_start_before_early_start",
             "scheduled_end_before_early_finish",
             "cumulative_extension_minutes",
             "rescheduled_count",
             "lifecycle_state",
             "lifecycle_status",
+            "effective_scheduled_start_time",
             "effective_scheduled_end_time",
             "effective_completion_time",
             "completion_time_source",
             "actual_duration_minutes",
             "time_saved_minutes",
+            "started_early_minutes",
             "pending_extension",
             "pending_reschedule",
             "expired_at",
@@ -411,6 +457,28 @@ class AdminBookingListSerializer(LifecycleTrackingFieldsMixin, serializers.Model
 
     def get_lifecycle_state(self, obj: Booking) -> str:
         return get_booking_lifecycle_state(obj, now=self.context.get("now") or timezone.now())
+
+    def _start_eligibility(self, obj: Booking) -> dict:
+        cache = getattr(self, "_start_eligibility_cache", None)
+        if cache is None:
+            cache = {}
+            self._start_eligibility_cache = cache
+        if obj.id not in cache:
+            cache[obj.id] = evaluate_start_eligibility(
+                obj,
+                actor=self.context.get("actor"),
+                now=self.context.get("now") or timezone.now(),
+            )
+        return cache[obj.id]
+
+    def get_can_start(self, obj: Booking) -> bool:
+        return self._start_eligibility(obj)["can_start"]
+
+    def get_is_early_start(self, obj: Booking) -> bool:
+        return self._start_eligibility(obj)["is_early_start"]
+
+    def get_start_blocked_reason(self, obj: Booking):
+        return self._start_eligibility(obj)["start_blocked_reason"]
 
     def get_pending_extension(self, obj: Booking):
         ext = _get_pending_extension(obj)
