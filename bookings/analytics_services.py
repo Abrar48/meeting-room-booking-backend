@@ -12,6 +12,7 @@ from reportlab.lib.styles import getSampleStyleSheet
 from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 
 from accounts.models import Team
+from bookings.lifecycle_services import compute_booking_lifecycle_summary
 from bookings.models import (
     Booking,
     BookingAuditLog,
@@ -164,6 +165,13 @@ def compute_analytics_report(
         "EXPIRED": 0,
         "AWAITING_RESCHEDULE": 0,
     }
+    lifecycle_counts = {
+        "CONFIRMED": 0,
+        "IN_PROGRESS": 0,
+        "FINISHED": 0,
+        "EARLY_FINISHED": 0,
+        "NOT_ATTENDED": 0,
+    }
     scheduled_intervals: list[tuple[datetime, datetime]] = []
     actual_intervals: list[tuple[datetime, datetime]] = []
     bookings_with_actual = 0
@@ -239,6 +247,11 @@ def compute_analytics_report(
                 peak_hours[h_cur.hour] += 1
                 h_cur += timedelta(hours=1)
 
+            lc = compute_booking_lifecycle_summary(b, now=now)
+            lc_status = lc["lifecycle_status"]
+            if lc_status in lifecycle_counts:
+                lifecycle_counts[lc_status] += 1
+
             if b.actual_start_time and b.actual_finish_time:
                 bookings_with_actual += 1
                 completed_lifecycle_count += 1
@@ -251,12 +264,12 @@ def compute_analytics_report(
                 if clipped_act:
                     actual_intervals.append(clipped_act)
                     t_entry["actual_minutes"] += _sum_minutes([clipped_act])
-                if b.released_early and b.actual_finish_time < b.end_time:
+                if lc_status == "EARLY_FINISHED":
                     early_finish_count += 1
-                    released_minutes += int(
-                        max(0, (b.end_time - b.actual_finish_time).total_seconds() // 60)
-                    )
+                    released_minutes += lc["time_saved_minutes"] or 0
             else:
+                if lc_status == "FINISHED":
+                    completed_lifecycle_count += 1
                 confirmed_missing_actual += 1
 
     total_requests = len(bookings)
@@ -454,6 +467,9 @@ def compute_analytics_report(
             "trend": utilization_trend,
         },
         "status_distribution": [{"status": k, "count": v} for k, v in status_counts.items()],
+        "lifecycle_distribution": [
+            {"status": k, "count": v} for k, v in lifecycle_counts.items()
+        ],
         "team_breakdown": team_breakdown,
         "daily_trends": list(daily_trend_map.values()),
         "peak_hours": peak_hours_list,
@@ -519,6 +535,11 @@ def export_analytics_csv(report: dict) -> bytes:
     writer.writerow(
         ["actual_utilization_pct", sanitize_spreadsheet_cell(u["actual_utilization_pct"])]
     )
+    writer.writerow([])
+
+    writer.writerow(["Lifecycle Status (Approved Bookings)", "Count"])
+    for item in report.get("lifecycle_distribution", []):
+        writer.writerow([sanitize_spreadsheet_cell(item["status"]), item["count"]])
     writer.writerow([])
 
     writer.writerow(
@@ -587,6 +608,13 @@ def export_analytics_xlsx(report: dict) -> bytes:
         ["reserved_utilization_pct", sanitize_spreadsheet_cell(u["reserved_utilization_pct"])]
     )
     ws.append(["actual_utilization_pct", sanitize_spreadsheet_cell(u["actual_utilization_pct"])])
+    ws.append([])
+    ws.append(["Lifecycle Status (Approved Bookings)", "Count"])
+    for cell in ws[ws.max_row]:
+        cell.fill = header_fill
+        cell.font = header_font
+    for item in report.get("lifecycle_distribution", []):
+        ws.append([sanitize_spreadsheet_cell(item["status"]), item["count"]])
 
     ws_team = wb.create_sheet("Team Breakdown")
     ws_team.append(
@@ -710,6 +738,30 @@ def export_analytics_pdf(report: dict) -> bytes:
     )
     story.append(tbl)
     story.append(Spacer(1, 16))
+
+    lifecycle_dist = report.get("lifecycle_distribution", [])
+    if lifecycle_dist:
+        story.append(
+            Paragraph("Meeting Lifecycle Distribution (Approved Bookings)", styles["Heading2"])
+        )
+        lc_rows = [["Lifecycle Status", "Count"]]
+        for item in lifecycle_dist:
+            lc_rows.append([str(item["status"]).replace("_", " "), str(item["count"])])
+        lc_tbl = Table(lc_rows, colWidths=[240, 100])
+        lc_tbl.setStyle(
+            TableStyle(
+                [
+                    ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#22242C")),
+                    ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+                    ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
+                    ("GRID", (0, 0), (-1, -1), 0.5, colors.grey),
+                    ("FONTSIZE", (0, 0), (-1, -1), 8.5),
+                    ("PADDING", (0, 0), (-1, -1), 4),
+                ]
+            )
+        )
+        story.append(lc_tbl)
+        story.append(Spacer(1, 16))
 
     story.append(Paragraph("Team Breakdown", styles["Heading2"]))
     team_rows = [

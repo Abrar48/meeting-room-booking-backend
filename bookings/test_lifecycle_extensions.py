@@ -924,3 +924,297 @@ class LifecycleConcurrencyTests(TransactionTestCase):
         else:
             self.assertEqual(ext_obj.status, MeetingExtensionRequest.Status.APPROVED)
             self.assertLessEqual(ext_obj.decided_at, booking_a.actual_finish_time)
+
+
+class MeetingLifecycleStatusAndTimeTrackingTests(APITestCase):
+    def setUp(self):
+        self.team = Team.objects.create(name="Tracking Team")
+        self.other_team = Team.objects.create(name="Observer Team")
+        self.admin = User.objects.create_user(
+            username="tracking_admin",
+            email="tracking_admin@example.com",
+            password="Password123!",
+            role=User.Role.ADMIN,
+        )
+        self.member = User.objects.create_user(
+            username="tracking_member",
+            email="tracking_member@example.com",
+            password="Password123!",
+            role=User.Role.TEAM_MEMBER,
+            team=self.team,
+        )
+        self.other_member = User.objects.create_user(
+            username="tracking_other",
+            email="tracking_other@example.com",
+            password="Password123!",
+            role=User.Role.TEAM_MEMBER,
+            team=self.other_team,
+        )
+
+    def _make_booking(self, *, start, end, status_val=Booking.Status.APPROVED, **kwargs):
+        return Booking.objects.create(
+            team=self.team,
+            requester=self.member,
+            purpose="Tracking Verification Meeting",
+            start_time=start,
+            end_time=end,
+            original_start_time=start,
+            original_end_time=end,
+            status=status_val,
+            **kwargs,
+        )
+
+    def test_lifecycle_statuses_and_time_tracking_transitions(self):
+        from bookings.lifecycle_services import compute_booking_lifecycle_summary
+
+        now = timezone.now()
+        # 1. Upcoming / started-window unstarted -> CONFIRMED (even if start_time passed!)
+        active_window_unstarted = self._make_booking(
+            start=now - timedelta(minutes=15),
+            end=now + timedelta(minutes=45),
+        )
+        s1 = compute_booking_lifecycle_summary(active_window_unstarted, now=now)
+        self.assertEqual(s1["lifecycle_status"], "CONFIRMED")
+        self.assertIsNone(s1["effective_completion_time"])
+        self.assertIsNone(s1["time_saved_minutes"])
+
+        # 2. Past end_time without start -> NOT_ATTENDED
+        past_unstarted = self._make_booking(
+            start=now - timedelta(hours=2),
+            end=now - timedelta(hours=1),
+        )
+        s2 = compute_booking_lifecycle_summary(past_unstarted, now=now)
+        self.assertEqual(s2["lifecycle_status"], "NOT_ATTENDED")
+        self.assertIsNone(s2["effective_completion_time"])
+        self.assertIsNone(s2["actual_duration_minutes"])
+
+        # 3. Started and within window -> IN_PROGRESS
+        in_progress = self._make_booking(
+            start=now - timedelta(minutes=20),
+            end=now + timedelta(minutes=40),
+            actual_start_time=now - timedelta(minutes=18),
+        )
+        s3 = compute_booking_lifecycle_summary(in_progress, now=now)
+        self.assertEqual(s3["lifecycle_status"], "IN_PROGRESS")
+        self.assertIsNone(s3["effective_completion_time"])
+
+        # 4. Started and scheduled end reached without early finish -> FINISHED
+        natural_finished = self._make_booking(
+            start=now - timedelta(minutes=90),
+            end=now - timedelta(minutes=30),
+            actual_start_time=now - timedelta(minutes=85),
+        )
+        s4 = compute_booking_lifecycle_summary(natural_finished, now=now)
+        self.assertEqual(s4["lifecycle_status"], "FINISHED")
+        self.assertEqual(s4["completion_time_source"], "SCHEDULED_END")
+        self.assertEqual(s4["effective_completion_time"], natural_finished.end_time)
+        self.assertEqual(s4["actual_duration_minutes"], 55)
+        self.assertIsNone(s4["time_saved_minutes"])
+
+        # 5. Early finish preserves scheduled_end_before_early_finish & remains EARLY_FINISHED
+        early = self._make_booking(
+            start=now - timedelta(minutes=60),
+            end=now - timedelta(minutes=35),
+            actual_start_time=now - timedelta(minutes=58),
+            actual_finish_time=now - timedelta(minutes=35),
+            scheduled_end_before_early_finish=now - timedelta(minutes=10),
+            released_early=True,
+        )
+        s5 = compute_booking_lifecycle_summary(early, now=now)
+        self.assertEqual(s5["lifecycle_status"], "EARLY_FINISHED")
+        self.assertEqual(s5["completion_time_source"], "RECORDED")
+        self.assertEqual(s5["actual_duration_minutes"], 23)
+        self.assertEqual(s5["time_saved_minutes"], 25)
+
+    def test_finish_early_persists_previous_end_and_prevents_duplicate_mutations(self):
+        now = timezone.now()
+        booking = self._make_booking(
+            start=now - timedelta(minutes=25),
+            end=now + timedelta(minutes=35),
+        )
+        scheduled_end = booking.end_time
+
+        client = APIClient()
+        client.force_authenticate(user=self.member)
+
+        # Start meeting
+        r_start = client.post(f"/api/bookings/{booking.id}/start/")
+        self.assertEqual(r_start.status_code, status.HTTP_200_OK)
+
+        # Duplicate start rejected
+        r_start2 = client.post(f"/api/bookings/{booking.id}/start/")
+        self.assertEqual(r_start2.status_code, status.HTTP_400_BAD_REQUEST)
+
+        # Finish early
+        r_finish = client.post(f"/api/bookings/{booking.id}/finish/")
+        self.assertEqual(r_finish.status_code, status.HTTP_200_OK)
+
+        # Duplicate finish rejected
+        r_finish2 = client.post(f"/api/bookings/{booking.id}/finish/")
+        self.assertEqual(r_finish2.status_code, status.HTTP_400_BAD_REQUEST)
+
+        booking.refresh_from_db()
+        self.assertTrue(booking.released_early)
+        self.assertEqual(booking.scheduled_end_before_early_finish, scheduled_end)
+        self.assertLess(booking.end_time, scheduled_end)
+
+        # Verify serializer fields on schedule & booking endpoints for both member & admin
+        r_sched = client.get("/api/bookings/schedule/")
+        self.assertEqual(r_sched.status_code, status.HTTP_200_OK)
+        item = next(b for b in r_sched.data["data"]["bookings"] if b["id"] == booking.id)
+        self.assertEqual(item["lifecycle_status"], "EARLY_FINISHED")
+        self.assertIsNotNone(item["time_saved_minutes"])
+        self.assertGreaterEqual(item["time_saved_minutes"], 30)
+
+        admin_client = APIClient()
+        admin_client.force_authenticate(user=self.admin)
+        r_admin = admin_client.get("/api/admin/bookings/")
+        self.assertEqual(r_admin.status_code, status.HTTP_200_OK)
+        admin_item = next(b for b in r_admin.data["data"]["bookings"] if b["id"] == booking.id)
+        self.assertEqual(admin_item["lifecycle_status"], "EARLY_FINISHED")
+        self.assertEqual(admin_item["completion_time_source"], "RECORDED")
+
+    def test_historical_early_finish_audit_fallback_and_analytics_distribution(self):
+        now = timezone.now()
+        # Historical early finish without scheduled_end_before_early_finish, backed by audit log
+        hist_early = self._make_booking(
+            start=now - timedelta(hours=3),
+            end=now - timedelta(hours=2, minutes=30),
+            actual_start_time=now - timedelta(hours=3),
+            actual_finish_time=now - timedelta(hours=2, minutes=30),
+            released_early=True,
+        )
+        BookingAuditLog.objects.create(
+            booking=hist_early,
+            actor=self.member,
+            action=BookingAuditLog.Action.EARLY_FINISHED,
+            reason="Finished early",
+            previous_end_time=now - timedelta(hours=2),
+            updated_end_time=hist_early.end_time,
+        )
+        # Historical not attended
+        self._make_booking(
+            start=now - timedelta(hours=5),
+            end=now - timedelta(hours=4),
+        )
+
+        admin_client = APIClient()
+        admin_client.force_authenticate(user=self.admin)
+        r_analytics = admin_client.get("/api/admin/analytics/?preset=today")
+        self.assertEqual(r_analytics.status_code, status.HTTP_200_OK)
+        data = r_analytics.data["data"]
+        dist = {row["status"]: row["count"] for row in data["lifecycle_distribution"]}
+        self.assertEqual(dist["EARLY_FINISHED"], 1)
+        self.assertEqual(dist["NOT_ATTENDED"], 1)
+        self.assertEqual(data["summary"]["early_finish_count"], 1)
+        self.assertEqual(data["summary"]["released_minutes"], 30)
+
+        # Exports include lifecycle distribution / no errors
+        for fmt in ("csv", "xlsx", "pdf"):
+            r_exp = admin_client.get(
+                f"/api/admin/analytics/export/?preset=today&export_format={fmt}"
+            )
+            self.assertEqual(r_exp.status_code, status.HTTP_200_OK)
+            if fmt == "csv":
+                csv_text = r_exp.content.decode("utf-8")
+                self.assertIn("Lifecycle Status (Approved Bookings)", csv_text)
+                self.assertIn("EARLY_FINISHED", csv_text)
+                self.assertIn("NOT_ATTENDED", csv_text)
+            elif fmt == "pdf":
+                import base64
+                import re
+                import zlib
+
+                pdf_bytes = r_exp.content
+                self.assertTrue(pdf_bytes.startswith(b"%PDF"))
+                extracted = []
+                for m in re.finditer(rb"stream[\r\n]+(.*?)endstream", pdf_bytes, re.S):
+                    chunk = m.group(1).strip(b"\r\n")
+                    if chunk.endswith(b"~>"):
+                        chunk = base64.a85decode(chunk[:-2], adobe=False)
+                    try:
+                        chunk = zlib.decompress(chunk)
+                    except Exception:
+                        pass
+                    extracted.append(chunk.decode("latin-1", errors="ignore"))
+                pdf_text = "\n".join(extracted)
+                self.assertIn("Meeting Lifecycle Distribution", pdf_text)
+                self.assertIn("EARLY FINISHED", pdf_text)
+                self.assertIn("NOT ATTENDED", pdf_text)
+
+    def test_current_meeting_prioritizes_in_progress_over_older_time_expired(self):
+        now = timezone.now()
+        # Older started meeting whose scheduled end has already passed (TIME_EXPIRED / FINISHED)
+        expired_started = self._make_booking(
+            start=now - timedelta(hours=2),
+            end=now - timedelta(hours=1),
+            actual_start_time=now - timedelta(hours=2),
+        )
+        # Newer genuinely active IN_PROGRESS meeting
+        active_in_progress = self._make_booking(
+            start=now - timedelta(minutes=15),
+            end=now + timedelta(minutes=45),
+            actual_start_time=now - timedelta(minutes=10),
+        )
+
+        client = APIClient()
+        client.force_authenticate(user=self.member)
+        r_cur = client.get("/api/bookings/current-meeting/")
+        self.assertEqual(r_cur.status_code, status.HTTP_200_OK)
+        active = r_cur.data["data"]["active_meeting"]
+        self.assertIsNotNone(active)
+        self.assertEqual(active["id"], active_in_progress.id)
+        self.assertEqual(active["lifecycle_status"], "IN_PROGRESS")
+
+        # Finish the active meeting early; older TIME_EXPIRED meeting becomes fallback
+        # so legitimate finish/release remains accessible.
+        r_fin = client.post(f"/api/bookings/{active_in_progress.id}/finish/")
+        self.assertEqual(r_fin.status_code, status.HTTP_200_OK)
+        r_cur2 = client.get("/api/bookings/current-meeting/")
+        self.assertEqual(r_cur2.status_code, status.HTTP_200_OK)
+        fallback = r_cur2.data["data"]["active_meeting"]
+        self.assertIsNotNone(fallback)
+        self.assertEqual(fallback["id"], expired_started.id)
+        self.assertEqual(fallback["lifecycle_status"], "FINISHED")
+
+    def test_extension_then_early_finish_and_historical_null_timestamps(self):
+        from bookings.lifecycle_services import compute_booking_lifecycle_summary
+
+        now = timezone.now()
+        # Approved extension pushes end_time out, then early finish saves time against extended end
+        b = self._make_booking(
+            start=now - timedelta(minutes=30),
+            end=now + timedelta(minutes=30),
+            actual_start_time=now - timedelta(minutes=25),
+        )
+        client = APIClient()
+        client.force_authenticate(user=self.member)
+        r_ext = client.post(
+            f"/api/bookings/{b.id}/extensions/",
+            {"requested_minutes": 15, "note": "Free slot extension"},
+            format="json",
+        )
+        self.assertEqual(r_ext.status_code, status.HTTP_201_CREATED)
+        b.refresh_from_db()
+        extended_end = b.end_time
+
+        r_fin = client.post(f"/api/bookings/{b.id}/finish/")
+        self.assertEqual(r_fin.status_code, status.HTTP_200_OK)
+        b.refresh_from_db()
+        self.assertEqual(b.scheduled_end_before_early_finish, extended_end)
+        summary = compute_booking_lifecycle_summary(b, now=now + timedelta(hours=3))
+        self.assertEqual(summary["lifecycle_status"], "EARLY_FINISHED")
+        self.assertGreaterEqual(summary["time_saved_minutes"], 44)
+
+        # Historical early finish without recorded actual timestamps does not fabricate them
+        hist = self._make_booking(
+            start=now - timedelta(days=2, hours=2),
+            end=now - timedelta(days=2, hours=1, minutes=30),
+            released_early=True,
+        )
+        hist_summary = compute_booking_lifecycle_summary(hist, now=now)
+        self.assertEqual(hist_summary["lifecycle_status"], "EARLY_FINISHED")
+        self.assertIsNone(hist_summary["actual_duration_minutes"])
+        self.assertIsNone(hist_summary["effective_completion_time"])
+
+

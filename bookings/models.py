@@ -31,6 +31,7 @@ class Booking(models.Model):
     original_end_time = models.DateTimeField(null=True, blank=True)
     actual_start_time = models.DateTimeField(null=True, blank=True)
     actual_finish_time = models.DateTimeField(null=True, blank=True)
+    scheduled_end_before_early_finish = models.DateTimeField(null=True, blank=True)
     released_early = models.BooleanField(default=False)
     cumulative_extension_minutes = models.PositiveIntegerField(default=0)
     rescheduled_count = models.PositiveIntegerField(default=0)

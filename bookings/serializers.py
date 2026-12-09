@@ -2,7 +2,10 @@ from django.utils import timezone
 from rest_framework import serializers
 
 from accounts.models import User
-from bookings.lifecycle_services import get_booking_lifecycle_state
+from bookings.lifecycle_services import (
+    compute_booking_lifecycle_summary,
+    get_booking_lifecycle_state,
+)
 from bookings.models import (
     Booking,
     MeetingExtensionRequest,
@@ -149,7 +152,45 @@ class MeetingExtensionSerializer(serializers.ModelSerializer):
         return obj.approval_mode == MeetingExtensionRequest.ApprovalMode.AUTO
 
 
-class PublicScheduleBookingSerializer(serializers.ModelSerializer):
+class LifecycleTrackingFieldsMixin(serializers.Serializer):
+    lifecycle_status = serializers.SerializerMethodField()
+    effective_scheduled_end_time = serializers.SerializerMethodField()
+    effective_completion_time = serializers.SerializerMethodField()
+    completion_time_source = serializers.SerializerMethodField()
+    actual_duration_minutes = serializers.SerializerMethodField()
+    time_saved_minutes = serializers.SerializerMethodField()
+
+    def _lifecycle_summary(self, obj: Booking) -> dict:
+        cache = getattr(self, "_lifecycle_summary_cache", None)
+        if cache is None:
+            cache = {}
+            self._lifecycle_summary_cache = cache
+        if obj.id not in cache:
+            cache[obj.id] = compute_booking_lifecycle_summary(
+                obj, now=self.context.get("now") or timezone.now()
+            )
+        return cache[obj.id]
+
+    def get_lifecycle_status(self, obj: Booking) -> str:
+        return self._lifecycle_summary(obj)["lifecycle_status"]
+
+    def get_effective_scheduled_end_time(self, obj: Booking):
+        return self._lifecycle_summary(obj)["effective_scheduled_end_time"]
+
+    def get_effective_completion_time(self, obj: Booking):
+        return self._lifecycle_summary(obj)["effective_completion_time"]
+
+    def get_completion_time_source(self, obj: Booking):
+        return self._lifecycle_summary(obj)["completion_time_source"]
+
+    def get_actual_duration_minutes(self, obj: Booking):
+        return self._lifecycle_summary(obj)["actual_duration_minutes"]
+
+    def get_time_saved_minutes(self, obj: Booking):
+        return self._lifecycle_summary(obj)["time_saved_minutes"]
+
+
+class PublicScheduleBookingSerializer(LifecycleTrackingFieldsMixin, serializers.ModelSerializer):
     team_id = serializers.IntegerField(source="team.id", read_only=True)
     team_name = serializers.CharField(source="team.name", read_only=True)
     lifecycle_state = serializers.SerializerMethodField()
@@ -169,9 +210,16 @@ class PublicScheduleBookingSerializer(serializers.ModelSerializer):
             "actual_start_time",
             "actual_finish_time",
             "released_early",
+            "scheduled_end_before_early_finish",
             "cumulative_extension_minutes",
             "rescheduled_count",
             "lifecycle_state",
+            "lifecycle_status",
+            "effective_scheduled_end_time",
+            "effective_completion_time",
+            "completion_time_source",
+            "actual_duration_minutes",
+            "time_saved_minutes",
             "has_pending_extension",
             "status",
         )
@@ -226,7 +274,7 @@ class BookingCreateSerializer(serializers.Serializer):
     )
 
 
-class BookingDetailSerializer(serializers.ModelSerializer):
+class BookingDetailSerializer(LifecycleTrackingFieldsMixin, serializers.ModelSerializer):
     team_id = serializers.IntegerField(source="team.id", read_only=True)
     team_name = serializers.CharField(source="team.name", read_only=True)
     requester_id = serializers.IntegerField(
@@ -259,9 +307,16 @@ class BookingDetailSerializer(serializers.ModelSerializer):
             "actual_start_time",
             "actual_finish_time",
             "released_early",
+            "scheduled_end_before_early_finish",
             "cumulative_extension_minutes",
             "rescheduled_count",
             "lifecycle_state",
+            "lifecycle_status",
+            "effective_scheduled_end_time",
+            "effective_completion_time",
+            "completion_time_source",
+            "actual_duration_minutes",
+            "time_saved_minutes",
             "pending_extension",
             "latest_extension",
             "pending_reschedule",
@@ -302,7 +357,7 @@ class BookingDetailSerializer(serializers.ModelSerializer):
         return MeetingRescheduleRequestSerializer(req).data
 
 
-class AdminBookingListSerializer(serializers.ModelSerializer):
+class AdminBookingListSerializer(LifecycleTrackingFieldsMixin, serializers.ModelSerializer):
     team_id = serializers.IntegerField(source="team.id", read_only=True)
     team_name = serializers.CharField(source="team.name", read_only=True)
     requester = serializers.SerializerMethodField()
@@ -325,9 +380,16 @@ class AdminBookingListSerializer(serializers.ModelSerializer):
             "actual_start_time",
             "actual_finish_time",
             "released_early",
+            "scheduled_end_before_early_finish",
             "cumulative_extension_minutes",
             "rescheduled_count",
             "lifecycle_state",
+            "lifecycle_status",
+            "effective_scheduled_end_time",
+            "effective_completion_time",
+            "completion_time_source",
+            "actual_duration_minutes",
+            "time_saved_minutes",
             "pending_extension",
             "pending_reschedule",
             "expired_at",

@@ -84,6 +84,90 @@ def get_booking_lifecycle_state(booking: Booking, *, now=None) -> str:
     return "NOT_STARTED"
 
 
+def _resolve_early_finish_scheduled_end(booking: Booking):
+    if booking.scheduled_end_before_early_finish is not None:
+        return booking.scheduled_end_before_early_finish
+    if not booking.released_early:
+        return None
+    audit_prev = (
+        BookingAuditLog.objects.filter(
+            booking_id=booking.id,
+            action=BookingAuditLog.Action.EARLY_FINISHED,
+            previous_end_time__isnull=False,
+        )
+        .order_by("-id")
+        .values_list("previous_end_time", flat=True)
+        .first()
+    )
+    return audit_prev
+
+
+def compute_booking_lifecycle_summary(booking: Booking, *, now=None) -> dict:
+    """Centralized authoritative lifecycle/display status & time-tracking calculation."""
+    current_time = now or timezone.now()
+
+    if booking.status != Booking.Status.APPROVED:
+        return {
+            "lifecycle_status": booking.status,
+            "effective_scheduled_end_time": booking.end_time,
+            "effective_completion_time": None,
+            "completion_time_source": None,
+            "actual_duration_minutes": None,
+            "time_saved_minutes": None,
+        }
+
+    prior_sched_end = _resolve_early_finish_scheduled_end(booking)
+    effective_sched_end = prior_sched_end or booking.end_time
+
+    if booking.released_early:
+        lifecycle_status = "EARLY_FINISHED"
+        completion_time = booking.actual_finish_time
+        completion_source = "RECORDED" if completion_time is not None else None
+        time_saved = (
+            max(0, int((effective_sched_end - completion_time).total_seconds() // 60))
+            if (completion_time is not None and effective_sched_end > completion_time)
+            else None
+        )
+    elif booking.actual_finish_time is not None:
+        lifecycle_status = "FINISHED"
+        completion_time = booking.actual_finish_time
+        completion_source = "RECORDED"
+        time_saved = None
+    elif booking.actual_start_time is not None:
+        if current_time >= booking.end_time:
+            lifecycle_status = "FINISHED"
+            completion_time = booking.end_time
+            completion_source = "SCHEDULED_END"
+        else:
+            lifecycle_status = "IN_PROGRESS"
+            completion_time = None
+            completion_source = None
+        time_saved = None
+    else:
+        if current_time >= booking.end_time:
+            lifecycle_status = "NOT_ATTENDED"
+        else:
+            lifecycle_status = "CONFIRMED"
+        completion_time = None
+        completion_source = None
+        time_saved = None
+
+    actual_duration_minutes = None
+    if booking.actual_start_time is not None and completion_time is not None:
+        delta_secs = (completion_time - booking.actual_start_time).total_seconds()
+        if delta_secs >= 0:
+            actual_duration_minutes = int(delta_secs // 60)
+
+    return {
+        "lifecycle_status": lifecycle_status,
+        "effective_scheduled_end_time": effective_sched_end,
+        "effective_completion_time": completion_time,
+        "completion_time_source": completion_source,
+        "actual_duration_minutes": actual_duration_minutes,
+        "time_saved_minutes": time_saved,
+    }
+
+
 def _require_lifecycle_actor(booking: Booking, user: User) -> None:
     if user.role == User.Role.ADMIN:
         return
@@ -421,8 +505,11 @@ def finish_meeting(*, booking_id: int, actor: User, now=None) -> Booking:
 
     if current_time < previous_end:
         booking.released_early = True
+        booking.scheduled_end_before_early_finish = previous_end
         booking.end_time = current_time
-        update_fields.extend(["released_early", "end_time"])
+        update_fields.extend(
+            ["released_early", "scheduled_end_before_early_finish", "end_time"]
+        )
         action = BookingAuditLog.Action.EARLY_FINISHED
         audit_reason = "Meeting finished early; unused room slot released."
     else:

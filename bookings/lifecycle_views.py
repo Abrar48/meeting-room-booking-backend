@@ -1,5 +1,5 @@
 from django.conf import settings
-from django.db.models import F, Q
+from django.db.models import Case, IntegerField, Q, Value, When
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from rest_framework import status
@@ -97,7 +97,19 @@ class CurrentMeetingView(APIView):
                 Q(actual_start_time__isnull=False)
                 | Q(start_time__lte=now_utc, end_time__gt=now_utc)
             )
-            .order_by(F("actual_start_time").asc(nulls_last=True), "start_time")
+            .annotate(
+                _is_current_window=Case(
+                    When(end_time__gt=now_utc, then=Value(0)),
+                    default=Value(1),
+                    output_field=IntegerField(),
+                ),
+                _is_started=Case(
+                    When(actual_start_time__isnull=False, then=Value(0)),
+                    default=Value(1),
+                    output_field=IntegerField(),
+                ),
+            )
+            .order_by("_is_current_window", "_is_started", "-start_time")
             .first()
         )
 
