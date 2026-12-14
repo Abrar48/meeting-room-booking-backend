@@ -2,6 +2,29 @@
 
 A Django REST Framework (DRF) backend service for managing meeting room schedules, team booking requests, administrative approvals/cancellations/reassignments, persistent notifications, audit logs, and user/team administration with PostgreSQL, SimpleJWT, and database-backed concurrency & rate-limit protections.
 
+## Live Application & Login Guide
+
+- **Live Application:** [https://meeting-room-booking-9z6j.onrender.com](https://meeting-room-booking-9z6j.onrender.com)
+- **Direct Login Page:** [https://meeting-room-booking-9z6j.onrender.com/login](https://meeting-room-booking-9z6j.onrender.com/login)
+- **Backend API:** [https://meeting-room-booking-api-54mr.onrender.com](https://meeting-room-booking-api-54mr.onrender.com)
+- **Backend Health Check:** [https://meeting-room-booking-api-54mr.onrender.com/api/health/](https://meeting-room-booking-api-54mr.onrender.com/api/health/)
+
+### Login Instructions
+
+- **Administrator:**
+  1. Open the live login page.
+  2. Enter the administrator username and password provided securely.
+  3. Click **Login** — you are automatically redirected to the **Admin Dashboard** (`/admin/dashboard`) to manage teams, users, bookings, schedules, analytics, and audit logs.
+- **Team Member:**
+  1. Open the same live login page.
+  2. Enter the assigned username and password.
+  3. Click **Login** — you are automatically redirected to the **Team Member Dashboard** (`/app/dashboard`) to access room schedules, booking requests, team requests, meeting controls, and notifications.
+
+### Employee Account Creation & Profile Logout
+
+- **Internal Provisioning Only:** This is an internal office application and public self-registration is intentionally disabled. An authorized `ADMIN` creates teams and employee accounts under **Teams & Users** (`/admin/users`), assigns the appropriate role (`ADMIN` or `TEAM_MEMBER`) and team, and securely shares login credentials.
+- **Profile & Logout:** Click your username or **My Profile** in the topbar to view/edit personal information or change your password (`Change Password`). Click **Logout** at the bottom-right corner of the **My Profile** page to end your session and return to `/login`.
+
 ## Technology Stack
 
 - **Framework:** Python 3.13+ (Render Linux: `PYTHON_VERSION=3.13.5`; local dev verified on Python 3.15), Django 6.1, Django REST Framework
@@ -62,7 +85,11 @@ A Django REST Framework (DRF) backend service for managing meeting room schedule
   - Ordinary `PENDING` bookings remain `PENDING` throughout their entire scheduled `Asia/Dhaka` calendar day (`start_time` local date, including cross-midnight bookings anchored to `start_time` local date) and transition to `EXPIRED` at `00:00` the next `Asia/Dhaka` day (preserving records, recording `expired_at`, system `BookingAuditLog(actor=None, action="EXPIRED")`, and `BOOKING_EXPIRED` notification).
   - Run `python manage.py expire_pending_bookings` every minute via cron (`* * * * * cd /path/to/backend && /path/to/venv/bin/python manage.py expire_pending_bookings >> /var/log/expire_bookings.log 2>&1`) or a `systemd` timer (`OnCalendar=*-*-* *:*:00`). API reads and Admin mutations also reconcile overdue `PENDING` bookings automatically so expired requests are never actionable even if the scheduler is delayed.
   - Same-day `PENDING` bookings whose requested `start_time` has passed cannot be approved directly (`409 Conflict`); Admins must use `POST /api/admin/bookings/<id>/reschedule-approve/` to assign a future slot on the same `Asia/Dhaka` day while preserving `original_start_time`/`original_end_time`.
-- **Notifications & Audit Logs:** All booking transitions, lifecycle events (`STARTED`, `FINISHED`, `EARLY_FINISHED`), extension decisions (`latest_extension` included on team/admin booking payloads), automatic expirations (`EXPIRED`), and reschedules (`RESCHEDULED`, `PENDING_RESCHEDULED`) create persistent `Notification` and `BookingAuditLog` records inside `@transaction.atomic`.
+- **Notifications & Audit Logs:** All booking transitions, lifecycle events (`STARTED`, `EARLY_STARTED`, `FINISHED`, `EARLY_FINISHED`), extension decisions (`latest_extension` included on team/admin booking payloads), automatic expirations (`EXPIRED`), and reschedules (`RESCHEDULED`, `PENDING_RESCHEDULED`) create persistent `Notification` and `BookingAuditLog` records inside `@transaction.atomic`.
+- **Meeting Lifecycle Statuses, Actual Time Tracking & Smart Early Start:**
+  - Approved bookings expose authoritative lifecycle statuses: `CONFIRMED`, `IN PROGRESS`, `FINISHED`, `EARLY FINISHED`, and `NOT ATTENDED` (evaluated on server time without requiring Cron), alongside `actual_start_time`, `actual_finish_time`, `scheduled_start_before_early_start`, `scheduled_end_before_early_finish`, `started_early_minutes`, `actual_duration_minutes`, and `time_saved_minutes` (with migrations `0008` and `0009` applied).
+  - **Smart Early Start:** Authorized team members and admins can start an approved upcoming meeting early via `Start Early` with **no arbitrary maximum early-start time limit**, provided the entire proposed occupancy interval `[actual_start_time, end_time)` is conflict-free under PostgreSQL schedule locking. Starting early reserves the occupied interval immediately while preserving `original_start_time`, `original_end_time`, and reservation-based analytics, and suppresses upcoming-meeting reminders for already-started meetings.
+  - **Current Meeting Priority:** `/api/bookings/current-meeting/` prioritizes genuinely active `IN_PROGRESS` meetings over older elapsed meetings and exposes `can_start`, `is_early_start`, `start_blocked_reason`, and `upcoming_meetings`.
 
 ## Implemented API Endpoints
 
@@ -181,9 +208,12 @@ python manage.py test
 
 ## Verification Status
 
-- **Automated Backend Suite**: `244/244` tests passing (`python manage.py test`), `ruff check .` clean, `manage.py check` (`0` issues), `makemigrations --check --dry-run` clean.
+- **Automated Backend Suite**: `254/254` tests passing (`python manage.py test`), `ruff check .` clean, `manage.py check` (`0` issues), `makemigrations --check --dry-run` clean (including migrations `0008` and `0009`).
 - **Live Staging Verification**: Render + Neon connectivity, auth/RBAC, booking/rescheduling/priority conflict resolution, lifecycle & notifications, analytics & CSV/XLSX/PDF exports, Resend email delivery, `EMAIL_MIN_CREATED_AT` cutover, 30-min reminders, and manual `run_scheduled_tasks` verified on `https://meeting-room-booking-api-54mr.onrender.com`.
-- **Pending Production Requirements**: Verified Resend sender domain (`DEFAULT_FROM_EMAIL`), removal of staging-only recipient allowlists (`EMAIL_ALLOWED_RECIPIENTS`/`EMAIL_TEST_RECIPIENT_OVERRIDE`), automatic Render Cron (`*/5 * * * *`) subject to budget approval, and Neon backup/PITR retention verification.
+- **Staging Limitations & Pending Production Requirements**:
+  - **Render Free Cold-Start Delay:** Render Free backend instances sleep after ~15 minutes of inactivity; the first request after idle wakes the service with a brief delay.
+  - **Automatic Cron Scheduling Pending Approval:** Automatic Render Cron (`*/5 * * * *`) is pending budget approval; on staging, `python manage.py run_scheduled_tasks` can be executed manually.
+  - **Email Delivery & Sender Domain:** Production email delivery requires a verified Resend sender domain (`DEFAULT_FROM_EMAIL`) and removal of staging-only recipient restrictions (`EMAIL_ALLOWED_RECIPIENTS` / `EMAIL_TEST_RECIPIENT_OVERRIDE`), plus Neon backup/PITR retention verification.
 
 ## Render + Neon Deployment & Handover Notes
 
