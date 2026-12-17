@@ -1539,4 +1539,262 @@ class SmartEarlyStartConcurrencyTests(TransactionTestCase):
         self.assertEqual(sorted([r_start, r_app]), [200, 409])
 
 
+class PublicRoomAvailabilityTests(APITestCase):
+    def setUp(self):
+        self.team_a = Team.objects.create(name="Public Alpha Team")
+        self.team_b = Team.objects.create(name="Public Beta Team")
+        self.admin = User.objects.create_user(
+            username="pub_avail_admin",
+            email="pub_avail_admin@example.com",
+            password="Password123!",
+            role=User.Role.ADMIN,
+        )
+        self.member_a = User.objects.create_user(
+            username="pub_avail_member",
+            email="pub_avail_member@example.com",
+            password="Password123!",
+            role=User.Role.TEAM_MEMBER,
+            team=self.team_a,
+        )
+        self.anon = APIClient()
+
+    def _make(self, *, start, end, st=Booking.Status.APPROVED, purpose="Secret Board Topic", **kw):
+        return Booking.objects.create(
+            team=self.team_a,
+            requester=self.member_a,
+            purpose=purpose,
+            notes="Confidential internal note",
+            decision_note="Confidential decision",
+            start_time=start,
+            end_time=end,
+            original_start_time=start,
+            original_end_time=end,
+            status=st,
+            **kw,
+        )
+
+    def test_anonymous_access_readonly_and_privacy_sanitization(self):
+        now = timezone.now()
+        from datetime import timezone as dt_timezone
+
+        from bookings.expiration_services import DHAKA_TZ
+
+        local_now = now.astimezone(DHAKA_TZ)
+        day_start = local_now.replace(hour=9, minute=0, second=0, microsecond=0)
+        self._make(
+            start=day_start,
+            end=day_start + timedelta(hours=1),
+            actual_start_time=day_start,
+            purpose="Confidential M&A Discussion",
+        )
+        self._make(
+            start=day_start + timedelta(hours=2),
+            end=day_start + timedelta(hours=3),
+            purpose="Private Budget Sync",
+        )
+
+        # POST/PUT/PATCH/DELETE must be rejected (read-only)
+        self.assertEqual(
+            self.anon.post("/api/public/room-availability/", {}).status_code,
+            status.HTTP_405_METHOD_NOT_ALLOWED,
+        )
+        self.assertEqual(
+            self.anon.patch("/api/public/room-availability/", {}).status_code,
+            status.HTTP_405_METHOD_NOT_ALLOWED,
+        )
+
+        # Protected endpoints remain protected anonymously
+        self.assertEqual(
+            self.anon.get("/api/bookings/current-meeting/").status_code,
+            status.HTTP_401_UNAUTHORIZED,
+        )
+        self.assertEqual(
+            self.anon.get("/api/admin/bookings/").status_code,
+            status.HTTP_401_UNAUTHORIZED,
+        )
+
+        fake_now = (day_start + timedelta(minutes=20)).astimezone(dt_timezone.utc)
+        with patch("django.utils.timezone.now", return_value=fake_now):
+            res = self.anon.get("/api/public/room-availability/")
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        data = res.data["data"]
+        serialized_dump = str(res.data)
+        for key in (
+            "id",
+            "booking_id",
+            "purpose",
+            "notes",
+            "decision_note",
+            "team_id",
+            "team_name",
+            "requester",
+            "requester_id",
+            "requester_username",
+        ):
+            self.assertNotIn(key, data["current_meeting"])
+            self.assertNotIn(key, data["next_meeting"])
+        for forbidden in (
+            "Confidential",
+            "Private Budget",
+            "Public Alpha Team",
+            "pub_avail_member",
+            "pub_avail_member@example.com",
+            "team_id",
+            "requester",
+        ):
+            self.assertNotIn(forbidden, serialized_dump)
+
+        self.assertEqual(data["room_status"], "IN_PROGRESS")
+        self.assertIsNotNone(data["current_meeting"])
+        self.assertIsNotNone(data["next_meeting"])
+        self.assertTrue(data["has_meetings_today"])
+        self.assertEqual(data["timezone"], "Asia/Dhaka")
+
+    def test_empty_reserved_finished_not_attended_pending_and_rejected_states(self):
+        from datetime import datetime, time
+        from datetime import timezone as dt_timezone
+
+        from bookings.expiration_services import DHAKA_TZ
+        from bookings.lifecycle_services import get_public_room_availability
+
+        base_day = datetime(2030, 5, 15, 10, 0, tzinfo=DHAKA_TZ).astimezone(dt_timezone.utc)
+
+        # 1. Empty day
+        empty_data = get_public_room_availability(now=base_day)
+        self.assertEqual(empty_data["room_status"], "AVAILABLE")
+        self.assertIsNone(empty_data["current_meeting"])
+        self.assertIsNone(empty_data["next_meeting"])
+        self.assertFalse(empty_data["has_meetings_today"])
+        self.assertEqual(len(empty_data["available_slots"]), 1)
+        self.assertEqual(empty_data["available_slots"][0]["duration_minutes"], 14 * 60)
+
+        # 2. Pending & Rejected must NOT occupy or appear as meetings today
+        self._make(
+            start=base_day - timedelta(minutes=15),
+            end=base_day + timedelta(minutes=45),
+            st=Booking.Status.PENDING,
+        )
+        self._make(
+            start=base_day + timedelta(hours=1),
+            end=base_day + timedelta(hours=2),
+            st=Booking.Status.REJECTED,
+        )
+        non_approved = get_public_room_availability(now=base_day)
+        self.assertEqual(non_approved["room_status"], "AVAILABLE")
+        self.assertFalse(non_approved["has_meetings_today"])
+        self.assertEqual(non_approved["available_slots"][0]["duration_minutes"], 14 * 60)
+
+        # 3. Reserved but not started must report RESERVED (not IN_PROGRESS, no remaining_seconds)
+        reserved = self._make(
+            start=base_day - timedelta(minutes=10),
+            end=base_day + timedelta(minutes=50),
+        )
+        res_state = get_public_room_availability(now=base_day)
+        self.assertEqual(res_state["room_status"], "RESERVED")
+        self.assertEqual(res_state["current_meeting"]["lifecycle_status"], "RESERVED")
+        self.assertIsNone(res_state["current_meeting"]["remaining_seconds"])
+        # Reserved slot [10:00..10:50] must NOT appear as available!
+        self.assertEqual(len(res_state["available_slots"]), 1)
+        self.assertEqual(
+            res_state["available_slots"][0]["start_time"],
+            (base_day + timedelta(minutes=50)).isoformat(),
+        )
+
+        # 4. After scheduled end passes without start (NOT_ATTENDED) -> room available
+        after_end = base_day + timedelta(hours=1)
+        done_state = get_public_room_availability(now=after_end)
+        self.assertEqual(done_state["room_status"], "AVAILABLE")
+        self.assertIsNone(done_state["current_meeting"])
+        self.assertIsNone(done_state["next_meeting"])
+        self.assertTrue(done_state["has_meetings_today"])
+
+        # 5. Cancellation removes reservation immediately
+        reserved.status = Booking.Status.CANCELLED
+        reserved.save(update_fields=["status"])
+        cancelled_state = get_public_room_availability(now=base_day)
+        self.assertEqual(cancelled_state["room_status"], "AVAILABLE")
+        self.assertFalse(cancelled_state["has_meetings_today"])
+
+        # 6. Midnight-spanning booking clips cleanly to Asia/Dhaka boundaries
+        dhaka_day_end = datetime.combine(
+            datetime(2030, 5, 16, tzinfo=DHAKA_TZ).date(), time.min, tzinfo=DHAKA_TZ
+        ).astimezone(dt_timezone.utc)
+        self._make(
+            start=dhaka_day_end - timedelta(minutes=30),
+            end=dhaka_day_end + timedelta(minutes=45),
+        )
+        late_check = get_public_room_availability(now=dhaka_day_end - timedelta(minutes=40))
+        self.assertEqual(len(late_check["available_slots"]), 1)
+        self.assertEqual(late_check["available_slots"][0]["duration_minutes"], 10)
+        no_slots_left = get_public_room_availability(now=dhaka_day_end - timedelta(minutes=20))
+        self.assertEqual(no_slots_left["room_status"], "RESERVED")
+        self.assertEqual(no_slots_left["available_slots"], [])
+
+    def test_early_start_extension_reschedule_and_early_finish_reflect_in_availability(self):
+        from datetime import datetime
+        from datetime import timezone as dt_timezone
+
+        from bookings.expiration_services import DHAKA_TZ
+        from bookings.lifecycle_services import (
+            finish_meeting,
+            get_public_room_availability,
+            request_meeting_extension,
+            start_meeting,
+        )
+
+        t0 = datetime(2030, 6, 1, 10, 0, tzinfo=DHAKA_TZ).astimezone(dt_timezone.utc)
+        sched_start = t0 + timedelta(hours=1)
+        sched_end = t0 + timedelta(hours=2)
+        b = self._make(start=sched_start, end=sched_end)
+
+        # Upcoming before early start
+        s0 = get_public_room_availability(now=t0)
+        self.assertEqual(s0["room_status"], "AVAILABLE")
+        self.assertEqual(s0["next_meeting"]["start_time"], sched_start.isoformat())
+
+        # Smart Early Start -> immediately IN_PROGRESS with full occupied end_time
+        start_meeting(booking_id=b.id, actor=self.member_a, now=t0)
+        s1 = get_public_room_availability(now=t0)
+        self.assertEqual(s1["room_status"], "IN_PROGRESS")
+        self.assertEqual(s1["current_meeting"]["remaining_seconds"], 2 * 3600)
+        self.assertGreater(s1["current_meeting"]["started_early_minutes"], 55)
+
+        # Free-slot extension auto-approves -> remaining_seconds increases
+        request_meeting_extension(
+            booking_id=b.id,
+            actor=self.member_a,
+            requested_minutes=15,
+            note="More time needed",
+            now=t0 + timedelta(minutes=30),
+        )
+        s2 = get_public_room_availability(now=t0 + timedelta(minutes=30))
+        self.assertEqual(s2["current_meeting"]["remaining_seconds"], (90 + 15) * 60)
+
+        # Early Finish -> room immediately becomes AVAILABLE and remaining slot opens
+        fin_at = t0 + timedelta(minutes=45)
+        finish_meeting(booking_id=b.id, actor=self.member_a, now=fin_at)
+        s3 = get_public_room_availability(now=fin_at)
+        self.assertEqual(s3["room_status"], "AVAILABLE")
+        self.assertIsNone(s3["current_meeting"])
+        self.assertEqual(s3["available_slots"][0]["start_time"], fin_at.isoformat())
+
+        # Rescheduled meeting & AWAITING_RESCHEDULE updates availability cleanly
+        b2 = self._make(start=t0 + timedelta(hours=3), end=t0 + timedelta(hours=4))
+        s4 = get_public_room_availability(now=fin_at)
+        self.assertEqual(s4["next_meeting"]["start_time"], (t0 + timedelta(hours=3)).isoformat())
+
+        b2.start_time = t0 + timedelta(hours=5)
+        b2.end_time = t0 + timedelta(hours=6)
+        b2.save(update_fields=["start_time", "end_time"])
+        s5 = get_public_room_availability(now=fin_at)
+        self.assertEqual(s5["next_meeting"]["start_time"], (t0 + timedelta(hours=5)).isoformat())
+
+        # Postponed (AWAITING_RESCHEDULE) frees slot & disappears from next_meeting
+        b2.status = Booking.Status.AWAITING_RESCHEDULE
+        b2.save(update_fields=["status"])
+        s6 = get_public_room_availability(now=fin_at)
+        self.assertIsNone(s6["next_meeting"])
+
+
+
 

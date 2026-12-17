@@ -3,6 +3,8 @@ from django.db.models import Case, IntegerField, Q, Value, When
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from rest_framework import status
+from rest_framework.permissions import AllowAny
+from rest_framework.throttling import ScopedRateThrottle
 from rest_framework.views import APIView
 
 from accounts.models import User
@@ -13,6 +15,7 @@ from bookings.lifecycle_services import (
     approve_extension_request,
     calculate_extension_impact,
     finish_meeting,
+    get_public_room_availability,
     modify_pending_extension,
     reject_extension_request,
     request_meeting_extension,
@@ -53,6 +56,29 @@ def _lifecycle_error_response(exc: LifecycleRuleError):
         data=exc.extra_data or {},
         status_code=exc.status_code,
     )
+
+
+class PublicRoomAvailabilityView(APIView):
+    """
+    GET /api/public/room-availability/
+    Read-only anonymous endpoint returning sanitized live room availability.
+    """
+
+    authentication_classes = []
+    permission_classes = [AllowAny]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = "public_availability"
+
+    def get(self, request):
+        payload = get_public_room_availability()
+        response = api_response(
+            status_text="success",
+            message="Public room availability retrieved successfully.",
+            data=payload,
+            status_code=status.HTTP_200_OK,
+        )
+        response["Cache-Control"] = "no-store"
+        return response
 
 
 class CurrentMeetingView(APIView):

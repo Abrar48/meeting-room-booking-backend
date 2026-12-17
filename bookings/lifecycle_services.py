@@ -1,7 +1,7 @@
 import hashlib
 import json
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import datetime, time, timedelta
 from datetime import timezone as dt_timezone
 
 from django.conf import settings
@@ -271,6 +271,170 @@ def evaluate_start_eligibility(
         "can_start": True,
         "is_early_start": is_early_start,
         "start_blocked_reason": None,
+    }
+
+
+def get_public_room_availability(*, now=None) -> dict:
+    """
+    Compute sanitized real-time room availability for today's Asia/Dhaka day.
+    Exposes no booking IDs, purposes, team identities, usernames, or notes.
+    """
+    from bookings.services import ensure_aware_utc
+
+    current_time = ensure_aware_utc(now or timezone.now())
+    local_now = current_time.astimezone(DHAKA_TZ)
+    local_date = local_now.date()
+    day_start_utc = datetime.combine(local_date, time.min, tzinfo=DHAKA_TZ).astimezone(
+        dt_timezone.utc
+    )
+    day_end_utc = datetime.combine(
+        local_date + timedelta(days=1), time.min, tzinfo=DHAKA_TZ
+    ).astimezone(dt_timezone.utc)
+
+    todays_bookings = list(
+        Booking.objects.filter(
+            status=Booking.Status.APPROVED,
+            start_time__lt=day_end_utc,
+            end_time__gt=day_start_utc,
+        )
+        .only(
+            "id",
+            "status",
+            "start_time",
+            "end_time",
+            "original_start_time",
+            "original_end_time",
+            "actual_start_time",
+            "actual_finish_time",
+            "scheduled_start_before_early_start",
+            "scheduled_end_before_early_finish",
+            "released_early",
+            "cumulative_extension_minutes",
+        )
+        .order_by("start_time", "id")
+    )
+
+    in_progress_candidate = None
+    reserved_candidate = None
+    next_candidate = None
+    raw_occupied: list[tuple[datetime, datetime]] = []
+
+    for b in todays_bookings:
+        is_completed = b.released_early or b.actual_finish_time is not None
+        if is_completed:
+            continue
+
+        if b.end_time > current_time and b.start_time < day_end_utc:
+            occ_start = max(current_time, b.start_time)
+            occ_end = min(day_end_utc, b.end_time)
+            if occ_end > occ_start:
+                raw_occupied.append((occ_start, occ_end))
+
+        if b.start_time <= current_time < b.end_time:
+            summary = compute_booking_lifecycle_summary(b, now=current_time)
+            if summary["lifecycle_status"] == "IN_PROGRESS":
+                if in_progress_candidate is None:
+                    in_progress_candidate = (b, summary)
+            elif reserved_candidate is None:
+                reserved_candidate = (b, summary)
+        elif b.start_time > current_time and b.actual_start_time is None:
+            if next_candidate is None:
+                next_candidate = b
+
+    room_status = "AVAILABLE"
+    current_meeting = None
+    if in_progress_candidate is not None:
+        b, summary = in_progress_candidate
+        room_status = "IN_PROGRESS"
+        current_meeting = {
+            "start_time": b.start_time.isoformat(),
+            "end_time": b.end_time.isoformat(),
+            "effective_scheduled_start_time": summary[
+                "effective_scheduled_start_time"
+            ].isoformat(),
+            "effective_scheduled_end_time": summary[
+                "effective_scheduled_end_time"
+            ].isoformat(),
+            "actual_start_time": b.actual_start_time.isoformat(),
+            "started_early_minutes": summary["started_early_minutes"],
+            "cumulative_extension_minutes": b.cumulative_extension_minutes,
+            "lifecycle_status": "IN_PROGRESS",
+            "remaining_seconds": max(0, int((b.end_time - current_time).total_seconds())),
+        }
+    elif reserved_candidate is not None:
+        b, summary = reserved_candidate
+        room_status = "RESERVED"
+        current_meeting = {
+            "start_time": b.start_time.isoformat(),
+            "end_time": b.end_time.isoformat(),
+            "effective_scheduled_start_time": summary[
+                "effective_scheduled_start_time"
+            ].isoformat(),
+            "effective_scheduled_end_time": summary[
+                "effective_scheduled_end_time"
+            ].isoformat(),
+            "actual_start_time": None,
+            "started_early_minutes": None,
+            "cumulative_extension_minutes": b.cumulative_extension_minutes,
+            "lifecycle_status": "RESERVED",
+            "remaining_seconds": None,
+        }
+
+    next_meeting = (
+        {
+            "start_time": next_candidate.start_time.isoformat(),
+            "end_time": next_candidate.end_time.isoformat(),
+            "lifecycle_status": "CONFIRMED",
+        }
+        if next_candidate is not None
+        else None
+    )
+
+    merged_occupied: list[list[datetime]] = []
+    for occ_s, occ_e in sorted(raw_occupied, key=lambda pair: (pair[0], pair[1])):
+        if not merged_occupied or occ_s > merged_occupied[-1][1]:
+            merged_occupied.append([occ_s, occ_e])
+        else:
+            merged_occupied[-1][1] = max(merged_occupied[-1][1], occ_e)
+
+    available_slots: list[dict] = []
+    cursor = current_time
+    for occ_s, occ_e in merged_occupied:
+        if occ_s > cursor:
+            mins = int((occ_s - cursor).total_seconds() // 60)
+            if mins >= 1:
+                available_slots.append(
+                    {
+                        "start_time": cursor.isoformat(),
+                        "end_time": occ_s.isoformat(),
+                        "duration_minutes": mins,
+                    }
+                )
+        cursor = max(cursor, occ_e)
+
+    if day_end_utc > cursor:
+        mins = int((day_end_utc - cursor).total_seconds() // 60)
+        if mins >= 1:
+            available_slots.append(
+                {
+                    "start_time": cursor.isoformat(),
+                    "end_time": day_end_utc.isoformat(),
+                    "duration_minutes": mins,
+                }
+            )
+
+    return {
+        "server_time": current_time.isoformat(),
+        "timezone": "Asia/Dhaka",
+        "local_date": local_date.isoformat(),
+        "window_start": current_time.isoformat(),
+        "window_end": day_end_utc.isoformat(),
+        "room_status": room_status,
+        "current_meeting": current_meeting,
+        "next_meeting": next_meeting,
+        "available_slots": available_slots,
+        "has_meetings_today": len(todays_bookings) > 0,
+        "last_updated_at": current_time.isoformat(),
     }
 
 

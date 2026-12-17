@@ -133,19 +133,22 @@ class LifecycleEnhancementsTests(APITestCase):
         self.assertNotIn("Beta has client call", str(sched_a))
 
     def test_next_day_dhaka_expiration_boundaries_and_command_idempotency(self):
-        # Scheduled 03 Dec 2026 10:00-11:00 Asia/Dhaka (04:00-05:00 UTC)
-        dec3_start = datetime(2026, 12, 3, 10, 0, tzinfo=DHAKA_TZ).astimezone(
-            dt_timezone.utc
-        )
-        dec3_end = datetime(2026, 12, 3, 11, 0, tzinfo=DHAKA_TZ).astimezone(
-            dt_timezone.utc
-        )
-        dec10_start = datetime(2026, 12, 10, 10, 0, tzinfo=DHAKA_TZ).astimezone(
-            dt_timezone.utc
-        )
-        dec10_end = datetime(2026, 12, 10, 11, 0, tzinfo=DHAKA_TZ).astimezone(
-            dt_timezone.utc
-        )
+        # Evergreen relative Asia/Dhaka dates: yesterday (d1) & +7 days (d2)
+        local_today = timezone.now().astimezone(DHAKA_TZ).date()
+        d1_date = local_today - timedelta(days=1)
+        d2_date = local_today + timedelta(days=7)
+        dec3_start = datetime(
+            d1_date.year, d1_date.month, d1_date.day, 10, 0, tzinfo=DHAKA_TZ
+        ).astimezone(dt_timezone.utc)
+        dec3_end = datetime(
+            d1_date.year, d1_date.month, d1_date.day, 11, 0, tzinfo=DHAKA_TZ
+        ).astimezone(dt_timezone.utc)
+        dec10_start = datetime(
+            d2_date.year, d2_date.month, d2_date.day, 10, 0, tzinfo=DHAKA_TZ
+        ).astimezone(dt_timezone.utc)
+        dec10_end = datetime(
+            d2_date.year, d2_date.month, d2_date.day, 11, 0, tzinfo=DHAKA_TZ
+        ).astimezone(dt_timezone.utc)
 
         pending_dec3 = Booking.objects.create(
             team=self.team_alpha,
@@ -180,13 +183,17 @@ class LifecycleEnhancementsTests(APITestCase):
 
         # Before start (09:00), after start (10:30), after end (14:00), and 23:59:59 Dhaka
         for h, m, s in [(9, 0, 0), (10, 30, 0), (14, 0, 0), (23, 59, 59)]:
-            check_now = datetime(2026, 12, 3, h, m, s, tzinfo=DHAKA_TZ)
+            check_now = datetime(
+                d1_date.year, d1_date.month, d1_date.day, h, m, s, tzinfo=DHAKA_TZ
+            )
             self.assertEqual(expire_overdue_pending_bookings(now=check_now), 0)
             pending_dec3.refresh_from_db()
             self.assertEqual(pending_dec3.status, Booking.Status.PENDING)
 
-        # 04 Dec 2026 00:00:00 Asia/Dhaka -> Dec 3 expires, Dec 10 & Approved stay intact
-        midnight_next = datetime(2026, 12, 4, 0, 0, 0, tzinfo=DHAKA_TZ)
+        # Next day 00:00:00 Asia/Dhaka -> d1 expires, d2 & Approved stay intact
+        midnight_next = datetime(
+            local_today.year, local_today.month, local_today.day, 0, 0, 0, tzinfo=DHAKA_TZ
+        )
         self.assertEqual(expire_overdue_pending_bookings(now=midnight_next), 1)
         pending_dec3.refresh_from_db()
         pending_dec10.refresh_from_db()

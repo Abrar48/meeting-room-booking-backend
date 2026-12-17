@@ -277,6 +277,11 @@ REST_FRAMEWORK = {
     "DEFAULT_PERMISSION_CLASSES": (
         "rest_framework.permissions.IsAuthenticated",
     ),
+    "DEFAULT_THROTTLE_RATES": {
+        "public_availability": os.getenv(
+            "PUBLIC_AVAILABILITY_THROTTLE_RATE", "120/minute"
+        ),
+    },
     "EXCEPTION_HANDLER": "core.exceptions.custom_exception_handler",
 }
 

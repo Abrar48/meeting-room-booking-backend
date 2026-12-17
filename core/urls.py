@@ -17,6 +17,7 @@ Including another URLconf
 from django.contrib import admin
 from django.urls import include, path
 
+from bookings.lifecycle_views import PublicRoomAvailabilityView
 from core.views import health_check
 
 urlpatterns = [
@@ -24,6 +25,16 @@ urlpatterns = [
     path("admin/", include("bookings.admin_urls")),
     path('admin/', admin.site.urls),
     path("api/health/", health_check, name="health-check"),
+    path(
+        "api/public/room-availability/",
+        PublicRoomAvailabilityView.as_view(),
+        name="public-room-availability",
+    ),
+    path(
+        "api/public/room-availability",
+        PublicRoomAvailabilityView.as_view(),
+        name="public-room-availability-no-slash",
+    ),
     path("api/auth/", include("accounts.urls")),
     path("auth/", include("accounts.urls")),
     path("api/bookings/", include("bookings.urls")),
