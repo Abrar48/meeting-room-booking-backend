@@ -5,11 +5,25 @@ from accounts.views import (
     ChangePasswordView,
     LoginView,
     MeView,
+    PublicRegistrationTeamsView,
+    PublicRegistrationView,
 )
 from bookings.email_views import UserEmailPreferenceView
 
 urlpatterns = [
     path("login/", LoginView.as_view(), name="auth-login"),
+    path(
+        "registration-teams/",
+        PublicRegistrationTeamsView.as_view(),
+        name="auth-registration-teams",
+    ),
+    path(
+        "registration-teams",
+        PublicRegistrationTeamsView.as_view(),
+        name="auth-registration-teams-no-slash",
+    ),
+    path("register/", PublicRegistrationView.as_view(), name="auth-register"),
+    path("register", PublicRegistrationView.as_view(), name="auth-register-no-slash"),
     path("me/", MeView.as_view(), name="auth-me"),
     path(
         "change-password/",

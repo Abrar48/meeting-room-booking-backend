@@ -42,6 +42,10 @@ def build_password_change_key(user_id: int) -> str:
     return _hash_identifier("pw_change", str(user_id))
 
 
+def build_registration_ip_key(request) -> str:
+    return _hash_identifier("register_ip", get_client_ip(request))
+
+
 def _remaining_seconds(locked_until, now) -> int:
     delta = (locked_until - now).total_seconds()
     return max(1, math.ceil(delta))

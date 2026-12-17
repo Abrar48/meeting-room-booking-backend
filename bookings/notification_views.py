@@ -10,6 +10,7 @@ from core.responses import api_response
 
 class NotificationSerializer(serializers.ModelSerializer):
     booking_id = serializers.IntegerField(read_only=True, allow_null=True)
+    registration_request_id = serializers.IntegerField(read_only=True, allow_null=True)
 
     class Meta:
         model = Notification
@@ -19,6 +20,7 @@ class NotificationSerializer(serializers.ModelSerializer):
             "title",
             "message",
             "booking_id",
+            "registration_request_id",
             "is_read",
             "created_at",
             "read_at",

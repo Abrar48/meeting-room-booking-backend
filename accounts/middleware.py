@@ -35,6 +35,8 @@ class TokenVerificationMiddleware:
             or path.startswith("/admin/users/")
             or path == "/admin/audit-logs"
             or path.startswith("/admin/audit-logs/")
+            or path == "/admin/registration-requests"
+            or path.startswith("/admin/registration-requests/")
         )
 
     def __call__(self, request):

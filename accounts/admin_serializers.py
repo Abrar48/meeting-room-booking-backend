@@ -2,7 +2,7 @@ from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import ValidationError as DjangoValidationError
 from rest_framework import serializers
 
-from accounts.models import Team, User
+from accounts.models import RegistrationAuditLog, RegistrationRequest, Team, User
 
 
 class AdminTeamCreateSerializer(serializers.ModelSerializer):
@@ -178,6 +178,22 @@ class AdminUserManagementSerializer(serializers.Serializer):
                 {"team_id": "TEAM_MEMBER users must belong to a team."}
             )
 
+        if target_user is not None:
+            reg_req = getattr(target_user, "registration_request", None)
+            if reg_req is not None and reg_req.status in (
+                RegistrationRequest.Status.PENDING,
+                RegistrationRequest.Status.REJECTED,
+            ):
+                if attrs.get("is_active") is True or "role" in attrs or "team" in attrs:
+                    raise serializers.ValidationError(
+                        {
+                            "is_active": (
+                                "Pending or rejected registration requests must be "
+                                "decided through the registration approval workflow."
+                            )
+                        }
+                    )
+
         request = self.context.get("request")
 
         if (
@@ -256,4 +272,111 @@ class AdminUserManagementSerializer(serializers.Serializer):
 
 class AdminUserIdSerializer(serializers.Serializer):
     user_id = serializers.IntegerField(min_value=1)
+
+
+class AdminRegistrationAuditLogSerializer(serializers.ModelSerializer):
+    actor_username = serializers.CharField(
+        source="actor.username",
+        read_only=True,
+        allow_null=True,
+    )
+    requested_team_name = serializers.CharField(
+        source="requested_team.name",
+        read_only=True,
+        allow_null=True,
+    )
+    approved_team_name = serializers.CharField(
+        source="approved_team.name",
+        read_only=True,
+        allow_null=True,
+    )
+
+    class Meta:
+        model = RegistrationAuditLog
+        fields = (
+            "id",
+            "action",
+            "previous_status",
+            "new_status",
+            "actor_username",
+            "requested_team_name",
+            "approved_team_name",
+            "reason",
+            "created_at",
+        )
+        read_only_fields = fields
+
+
+class AdminRegistrationRequestSerializer(serializers.ModelSerializer):
+    user_id = serializers.IntegerField(source="user.id", read_only=True)
+    username = serializers.CharField(source="user.username", read_only=True)
+    email = serializers.EmailField(source="user.email", read_only=True)
+    user_is_active = serializers.BooleanField(source="user.is_active", read_only=True)
+    user_role = serializers.CharField(source="user.role", read_only=True)
+    requested_team_id = serializers.IntegerField(read_only=True)
+    requested_team_name = serializers.CharField(source="requested_team.name", read_only=True)
+    approved_team_id = serializers.IntegerField(read_only=True, allow_null=True)
+    approved_team_name = serializers.CharField(
+        source="approved_team.name",
+        read_only=True,
+        allow_null=True,
+    )
+    reviewed_by_username = serializers.CharField(
+        source="reviewed_by.username",
+        read_only=True,
+        allow_null=True,
+    )
+
+    class Meta:
+        model = RegistrationRequest
+        fields = (
+            "id",
+            "user_id",
+            "full_name",
+            "username",
+            "email",
+            "user_is_active",
+            "user_role",
+            "requested_team_id",
+            "requested_team_name",
+            "approved_team_id",
+            "approved_team_name",
+            "status",
+            "submitted_at",
+            "reviewed_by_username",
+            "reviewed_at",
+            "decision_note",
+        )
+        read_only_fields = fields
+
+
+class AdminRegistrationApproveSerializer(serializers.Serializer):
+    team_id = serializers.PrimaryKeyRelatedField(
+        queryset=Team.objects.all(),
+        source="approved_team",
+        required=False,
+        allow_null=True,
+        error_messages={
+            "does_not_exist": "Selected team is invalid or no longer exists.",
+            "incorrect_type": "Selected team ID is invalid.",
+        },
+    )
+    decision_note = serializers.CharField(
+        required=False,
+        allow_blank=True,
+        max_length=1000,
+    )
+
+
+class AdminRegistrationRejectSerializer(serializers.Serializer):
+    decision_note = serializers.CharField(
+        required=False,
+        allow_blank=True,
+        max_length=1000,
+    )
+    reason = serializers.CharField(
+        required=False,
+        allow_blank=True,
+        max_length=1000,
+    )
     

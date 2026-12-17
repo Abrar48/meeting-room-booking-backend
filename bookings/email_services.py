@@ -753,3 +753,68 @@ def process_email_outbox(*, batch_size: int = 50, now=None) -> dict:
             )
 
     return stats
+
+
+def queue_registration_decision_email(
+    reg_req,
+    *,
+    approved: bool,
+    reason: str = "",
+) -> EmailOutboxJob | None:
+    """Queue an outbox email for a registration approval/rejection decision."""
+    from django.utils.html import escape
+
+    user = reg_req.user
+    team_name = (
+        reg_req.approved_team.name
+        if approved and reg_req.approved_team
+        else reg_req.requested_team.name
+    )
+    status_label = "APPROVED" if approved else "NOT APPROVED"
+    subject = (
+        f"[Meeting Room] Account Registration Approved ({user.username})"
+        if approved
+        else f"[Meeting Room] Account Registration Update ({user.username})"
+    )
+    note_line = f"\nNote from Administrator: {reason.strip()}" if reason.strip() else ""
+    if approved:
+        text_body = (
+            f"Hello {reg_req.full_name},\n\n"
+            f"Your Meeting Room Booking System account registration ({user.username}) "
+            f"has been approved.\n"
+            f"Assigned Team: {team_name}\n"
+            f"Role: Team Member{note_line}\n\n"
+            f"You may now sign in at: {settings.APP_BASE_URL}/login\n"
+        )
+    else:
+        text_body = (
+            f"Hello {reg_req.full_name},\n\n"
+            f"Your Meeting Room Booking System account registration ({user.username}) "
+            f"was not approved.{note_line}\n\n"
+            f"Please contact your administrator if you need assistance.\n"
+        )
+
+    html_body = (
+        f"<p>Hello {escape(reg_req.full_name)},</p>"
+        f"<p>Your Meeting Room Booking System account registration "
+        f"(<strong>{escape(user.username)}</strong>) status: "
+        f"<strong>{status_label}</strong>.</p>"
+        + (f"<p>Assigned Team: <strong>{escape(team_name)}</strong></p>" if approved else "")
+        + (f"<p>Administrator Note: {escape(reason.strip())}</p>" if reason.strip() else "")
+        + (
+            f'<p><a href="{escape(settings.APP_BASE_URL)}/login">Sign in to Workspace</a></p>'
+            if approved
+            else "<p>Please contact your administrator if you need assistance.</p>"
+        )
+    )
+    return queue_email_job(
+        event_key=f"registration_decision:{reg_req.id}:{reg_req.status}",
+        event_type="REGISTRATION_APPROVED" if approved else "REGISTRATION_REJECTED",
+        recipient_user=user,
+        recipient_email=user.email,
+        subject=subject,
+        text_body=text_body,
+        html_body=html_body,
+        category=EmailOutboxJob.Category.DECISION,
+        booking=None,
+    )

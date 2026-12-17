@@ -1,6 +1,10 @@
 from django.urls import path
 
 from accounts.admin_views import (
+    AdminRegistrationApproveView,
+    AdminRegistrationRejectView,
+    AdminRegistrationRequestDetailView,
+    AdminRegistrationRequestListView,
     AdminTeamCreateView,
     AdminUserManagementView,
 )
@@ -269,5 +273,45 @@ urlpatterns = [
         "bookings/<int:booking_id>/cancel-awaiting",
         AdminCancelAwaitingView.as_view(),
         name="admin-booking-cancel-awaiting-no-slash",
+    ),
+    path(
+        "registration-requests/",
+        AdminRegistrationRequestListView.as_view(),
+        name="admin-registration-request-list",
+    ),
+    path(
+        "registration-requests",
+        AdminRegistrationRequestListView.as_view(),
+        name="admin-registration-request-list-no-slash",
+    ),
+    path(
+        "registration-requests/<int:request_id>/",
+        AdminRegistrationRequestDetailView.as_view(),
+        name="admin-registration-request-detail",
+    ),
+    path(
+        "registration-requests/<int:request_id>",
+        AdminRegistrationRequestDetailView.as_view(),
+        name="admin-registration-request-detail-no-slash",
+    ),
+    path(
+        "registration-requests/<int:request_id>/approve/",
+        AdminRegistrationApproveView.as_view(),
+        name="admin-registration-request-approve",
+    ),
+    path(
+        "registration-requests/<int:request_id>/approve",
+        AdminRegistrationApproveView.as_view(),
+        name="admin-registration-request-approve-no-slash",
+    ),
+    path(
+        "registration-requests/<int:request_id>/reject/",
+        AdminRegistrationRejectView.as_view(),
+        name="admin-registration-request-reject",
+    ),
+    path(
+        "registration-requests/<int:request_id>/reject",
+        AdminRegistrationRejectView.as_view(),
+        name="admin-registration-request-reject-no-slash",
     ),
 ]

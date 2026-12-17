@@ -229,6 +229,9 @@ class BookingAuditLog(models.Model):
             "AWAITING_RESCHEDULE_ASSIGNED",
             "Awaiting Reschedule Assigned",
         )
+        REGISTRATION_SUBMITTED = "REGISTRATION_SUBMITTED", "Registration Submitted"
+        REGISTRATION_APPROVED = "REGISTRATION_APPROVED", "Registration Approved"
+        REGISTRATION_REJECTED = "REGISTRATION_REJECTED", "Registration Rejected"
         RESCHEDULE_SUPERSEDED = "RESCHEDULE_SUPERSEDED", "Reschedule Superseded"
         RESCHEDULE_EXPIRED = "RESCHEDULE_EXPIRED", "Reschedule Expired"
 
@@ -323,6 +326,9 @@ class Notification(models.Model):
             "AWAITING_RESCHEDULE_ASSIGNED",
             "Awaiting Reschedule Assigned",
         )
+        REGISTRATION_SUBMITTED = "REGISTRATION_SUBMITTED", "Registration Submitted"
+        REGISTRATION_APPROVED = "REGISTRATION_APPROVED", "Registration Approved"
+        REGISTRATION_REJECTED = "REGISTRATION_REJECTED", "Registration Rejected"
 
     recipient = models.ForeignKey(
         settings.AUTH_USER_MODEL,
@@ -331,6 +337,13 @@ class Notification(models.Model):
     )
     booking = models.ForeignKey(
         Booking,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="notifications",
+    )
+    registration_request = models.ForeignKey(
+        "accounts.RegistrationRequest",
         on_delete=models.SET_NULL,
         null=True,
         blank=True,

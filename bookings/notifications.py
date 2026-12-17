@@ -8,6 +8,7 @@ from bookings.email_services import (
     queue_conflict_displaced_email,
     queue_direct_reschedule_email,
     queue_extension_decision_email,
+    queue_registration_decision_email,
     queue_reschedule_decision_email,
     queue_reschedule_submitted_email,
 )
@@ -646,3 +647,65 @@ def notify_awaiting_reschedule_assigned(
     ])
     queue_awaiting_assigned_email(booking, reason=reason)
     return created
+
+
+def notify_registration_submitted(reg_req) -> list[Notification]:
+    admin_ids = list(
+        User.objects.filter(
+            role=User.Role.ADMIN,
+            is_active=True,
+        ).values_list("id", flat=True),
+    )
+    if not admin_ids:
+        return []
+
+    message = (
+        f'{reg_req.full_name} (@{reg_req.user.username}, {reg_req.user.email}) '
+        f'requested a Team Member account for "{reg_req.requested_team.name}".'
+    )
+    records = [
+        Notification(
+            recipient_id=admin_id,
+            booking=None,
+            registration_request=reg_req,
+            notification_type=Notification.Type.REGISTRATION_SUBMITTED,
+            title="New registration request",
+            message=message,
+        )
+        for admin_id in admin_ids
+    ]
+    return Notification.objects.bulk_create(records)
+
+
+def notify_registration_approved(reg_req) -> Notification:
+    team_name = reg_req.approved_team.name if reg_req.approved_team else reg_req.requested_team.name
+    note_suffix = (
+        f" Note: {reg_req.decision_note}"
+        if reg_req.decision_note
+        else ""
+    )
+    notif = Notification.objects.create(
+        recipient_id=reg_req.user_id,
+        booking=None,
+        registration_request=reg_req,
+        notification_type=Notification.Type.REGISTRATION_APPROVED,
+        title="Account registration approved",
+        message=(
+            f'Your account registration has been approved for team "{team_name}".'
+            f"{note_suffix}"
+        ),
+    )
+    queue_registration_decision_email(
+        reg_req,
+        approved=True,
+        reason=reg_req.decision_note,
+    )
+    return notif
+
+
+def notify_registration_rejected(reg_req) -> None:
+    queue_registration_decision_email(
+        reg_req,
+        approved=False,
+        reason=reg_req.decision_note,
+    )

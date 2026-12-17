@@ -2,7 +2,7 @@ from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import ValidationError as DjangoValidationError
 from rest_framework import serializers
 
-from accounts.models import User
+from accounts.models import Team, User
 
 
 class LoginSerializer(serializers.Serializer):
@@ -147,4 +147,124 @@ class ChangePasswordSerializer(serializers.Serializer):
                 {"new_password": exc.messages},
             ) from exc
 
+        return attrs
+
+
+class PublicRegistrationTeamSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = Team
+        fields = ("id", "name")
+        read_only_fields = fields
+
+
+class PublicRegistrationSerializer(serializers.Serializer):
+    ALLOWED_FIELDS = frozenset({
+        "full_name",
+        "username",
+        "email",
+        "team_id",
+        "password",
+        "confirm_password",
+    })
+
+    full_name = serializers.CharField(
+        required=True,
+        allow_blank=False,
+        max_length=150,
+    )
+    username = serializers.CharField(
+        required=True,
+        allow_blank=False,
+        max_length=150,
+        validators=User._meta.get_field("username").validators,
+    )
+    email = serializers.EmailField(
+        required=True,
+        allow_blank=False,
+        max_length=254,
+    )
+    team_id = serializers.PrimaryKeyRelatedField(
+        queryset=Team.objects.all(),
+        source="requested_team",
+        required=True,
+        error_messages={
+            "does_not_exist": "Selected team is invalid or no longer available.",
+            "incorrect_type": "Selected team is invalid.",
+        },
+    )
+    password = serializers.CharField(
+        required=True,
+        write_only=True,
+        trim_whitespace=False,
+        allow_blank=False,
+    )
+    confirm_password = serializers.CharField(
+        required=True,
+        write_only=True,
+        trim_whitespace=False,
+        allow_blank=False,
+    )
+
+    def validate(self, attrs):
+        if isinstance(self.initial_data, dict):
+            disallowed = sorted(
+                set(self.initial_data.keys()) - self.ALLOWED_FIELDS,
+            )
+            if disallowed:
+                raise serializers.ValidationError(
+                    {
+                        field: ["This field is not permitted during registration."]
+                        for field in disallowed
+                    },
+                )
+
+        full_name = attrs["full_name"].strip()
+        if not full_name:
+            raise serializers.ValidationError(
+                {"full_name": ["Full name cannot be blank."]},
+            )
+        attrs["full_name"] = full_name
+
+        username = attrs["username"].strip()
+        attrs["username"] = username
+
+        email = User.objects.normalize_email(attrs["email"].strip()).lower()
+        attrs["email"] = email
+
+        if User.objects.filter(username__iexact=username).exists():
+            raise serializers.ValidationError(
+                {"username": ["This username is already taken."]},
+            )
+
+        if User.objects.filter(email__iexact=email).exists():
+            raise serializers.ValidationError(
+                {"email": ["An account with this email already exists."]},
+            )
+
+        password = attrs["password"]
+        confirm_password = attrs["confirm_password"]
+        if password != confirm_password:
+            raise serializers.ValidationError(
+                {"confirm_password": ["Password and confirmation do not match."]},
+            )
+
+        parts = full_name.split(None, 1)
+        first_name = parts[0]
+        last_name = parts[1] if len(parts) > 1 else ""
+
+        temp_user = User(
+            username=username,
+            email=email,
+            first_name=first_name,
+            last_name=last_name,
+        )
+        try:
+            validate_password(password, user=temp_user)
+        except DjangoValidationError as exc:
+            raise serializers.ValidationError(
+                {"password": exc.messages},
+            ) from exc
+
+        attrs["first_name"] = first_name
+        attrs["last_name"] = last_name
         return attrs
