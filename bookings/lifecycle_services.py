@@ -274,14 +274,11 @@ def evaluate_start_eligibility(
     }
 
 
-def get_public_room_availability(*, now=None) -> dict:
-    """
-    Compute sanitized real-time room availability for today's Asia/Dhaka day.
-    Exposes no booking IDs, purposes, team identities, usernames, or notes.
-    """
-    from bookings.services import ensure_aware_utc
-
-    current_time = ensure_aware_utc(now or timezone.now())
+def _classify_todays_room_bookings(
+    *,
+    current_time: datetime,
+    include_team: bool = False,
+):
     local_now = current_time.astimezone(DHAKA_TZ)
     local_date = local_now.date()
     day_start_utc = datetime.combine(local_date, time.min, tzinfo=DHAKA_TZ).astimezone(
@@ -291,13 +288,30 @@ def get_public_room_availability(*, now=None) -> dict:
         local_date + timedelta(days=1), time.min, tzinfo=DHAKA_TZ
     ).astimezone(dt_timezone.utc)
 
-    todays_bookings = list(
-        Booking.objects.filter(
-            status=Booking.Status.APPROVED,
-            start_time__lt=day_end_utc,
-            end_time__gt=day_start_utc,
+    qs = Booking.objects.filter(
+        status=Booking.Status.APPROVED,
+        start_time__lt=day_end_utc,
+        end_time__gt=day_start_utc,
+    )
+    if include_team:
+        qs = qs.select_related("team").only(
+            "id",
+            "team_id",
+            "team__name",
+            "status",
+            "start_time",
+            "end_time",
+            "original_start_time",
+            "original_end_time",
+            "actual_start_time",
+            "actual_finish_time",
+            "scheduled_start_before_early_start",
+            "scheduled_end_before_early_finish",
+            "released_early",
+            "cumulative_extension_minutes",
         )
-        .only(
+    else:
+        qs = qs.only(
             "id",
             "status",
             "start_time",
@@ -311,8 +325,8 @@ def get_public_room_availability(*, now=None) -> dict:
             "released_early",
             "cumulative_extension_minutes",
         )
-        .order_by("start_time", "id")
-    )
+
+    todays_bookings = list(qs.order_by("start_time", "id"))
 
     in_progress_candidate = None
     reserved_candidate = None
@@ -340,6 +354,94 @@ def get_public_room_availability(*, now=None) -> dict:
         elif b.start_time > current_time and b.actual_start_time is None:
             if next_candidate is None:
                 next_candidate = b
+
+    return (
+        local_date,
+        day_start_utc,
+        day_end_utc,
+        in_progress_candidate,
+        reserved_candidate,
+        next_candidate,
+        raw_occupied,
+        len(todays_bookings) > 0,
+    )
+
+
+def get_global_room_status(*, viewer_team_id: int | None, now=None) -> dict:
+    """
+    Return strictly sanitized shared-room occupancy status for authenticated users.
+    Never exposes booking IDs, purposes, notes, requesters, emails, or audit details.
+    """
+    from bookings.services import ensure_aware_utc
+
+    current_time = ensure_aware_utc(now or timezone.now())
+    (
+        _local_date,
+        _day_start_utc,
+        _day_end_utc,
+        in_progress_candidate,
+        reserved_candidate,
+        _next_candidate,
+        _raw_occupied,
+        _has_meetings_today,
+    ) = _classify_todays_room_bookings(current_time=current_time, include_team=True)
+
+    if in_progress_candidate is not None:
+        b, _summary = in_progress_candidate
+        return {
+            "status": "IN_PROGRESS",
+            "is_occupied": True,
+            "team_name": b.team.name if b.team_id else None,
+            "is_own_team": bool(viewer_team_id is not None and b.team_id == viewer_team_id),
+            "start_time": b.start_time.isoformat(),
+            "end_time": b.end_time.isoformat(),
+            "lifecycle_status": "IN_PROGRESS",
+            "remaining_seconds": max(0, int((b.end_time - current_time).total_seconds())),
+        }
+
+    if reserved_candidate is not None:
+        b, _summary = reserved_candidate
+        return {
+            "status": "RESERVED",
+            "is_occupied": True,
+            "team_name": b.team.name if b.team_id else None,
+            "is_own_team": bool(viewer_team_id is not None and b.team_id == viewer_team_id),
+            "start_time": b.start_time.isoformat(),
+            "end_time": b.end_time.isoformat(),
+            "lifecycle_status": "RESERVED",
+            "remaining_seconds": None,
+        }
+
+    return {
+        "status": "AVAILABLE",
+        "is_occupied": False,
+        "team_name": None,
+        "is_own_team": False,
+        "start_time": None,
+        "end_time": None,
+        "lifecycle_status": "AVAILABLE",
+        "remaining_seconds": None,
+    }
+
+
+def get_public_room_availability(*, now=None) -> dict:
+    """
+    Compute sanitized real-time room availability for today's Asia/Dhaka day.
+    Exposes no booking IDs, purposes, team identities, usernames, or notes.
+    """
+    from bookings.services import ensure_aware_utc
+
+    current_time = ensure_aware_utc(now or timezone.now())
+    (
+        local_date,
+        day_start_utc,
+        day_end_utc,
+        in_progress_candidate,
+        reserved_candidate,
+        next_candidate,
+        raw_occupied,
+        has_meetings_today,
+    ) = _classify_todays_room_bookings(current_time=current_time, include_team=False)
 
     room_status = "AVAILABLE"
     current_meeting = None
@@ -433,7 +535,7 @@ def get_public_room_availability(*, now=None) -> dict:
         "current_meeting": current_meeting,
         "next_meeting": next_meeting,
         "available_slots": available_slots,
-        "has_meetings_today": len(todays_bookings) > 0,
+        "has_meetings_today": has_meetings_today,
         "last_updated_at": current_time.isoformat(),
     }
 

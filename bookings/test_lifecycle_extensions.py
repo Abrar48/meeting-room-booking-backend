@@ -1,16 +1,22 @@
 from concurrent.futures import ThreadPoolExecutor
-from datetime import timedelta
+from datetime import datetime, time, timedelta
+from datetime import timezone as dt_timezone
 from threading import Barrier
 from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
 from django.db import connection, connections
-from django.test import TransactionTestCase
+from django.test import TestCase, TransactionTestCase
 from django.utils import timezone
 from rest_framework import status
 from rest_framework.test import APIClient, APITestCase
 
 from accounts.models import Team
+from bookings.lifecycle_services import (
+    finish_meeting,
+    request_meeting_extension,
+    start_meeting,
+)
 from bookings.models import (
     Booking,
     BookingAuditLog,
@@ -1796,5 +1802,308 @@ class PublicRoomAvailabilityTests(APITestCase):
         self.assertIsNone(s6["next_meeting"])
 
 
+class GlobalRoomStatusCurrentMeetingTests(TestCase):
+    def setUp(self):
+        self.team_a = Team.objects.create(name="Staging Test Team")
+        self.team_b = Team.objects.create(name="Staging Priority Team")
+        self.member_a = User.objects.create_user(
+            username="global_mem_a",
+            email="global_mem_a@example.com",
+            password="Password123!",
+            role=User.Role.TEAM_MEMBER,
+            team=self.team_a,
+            is_active=True,
+        )
+        self.member_b = User.objects.create_user(
+            username="global_mem_b",
+            email="global_mem_b@example.com",
+            password="Password123!",
+            role=User.Role.TEAM_MEMBER,
+            team=self.team_b,
+            is_active=True,
+        )
+        self.admin = User.objects.create_user(
+            username="global_admin",
+            email="global_admin@example.com",
+            password="Password123!",
+            role=User.Role.ADMIN,
+            is_active=True,
+        )
+        self.no_team_user = User.objects.create_user(
+            username="global_noteam",
+            email="global_noteam@example.com",
+            password="Password123!",
+            role=User.Role.TEAM_MEMBER,
+            team=None,
+            is_active=True,
+        )
+        self.client = APIClient()
+
+    def _today_dhaka_midday(self):
+        dhaka = dt_timezone(timedelta(hours=6))
+        today = timezone.now().astimezone(dhaka).date()
+        return datetime.combine(today, time(12, 0), tzinfo=dhaka).astimezone(dt_timezone.utc)
+
+    def _make_booking(
+        self,
+        *,
+        team,
+        requester,
+        start,
+        end,
+        status_val=Booking.Status.APPROVED,
+        purpose="Confidential Project Sync",
+        notes="Secret executive notes",
+    ):
+        return Booking.objects.create(
+            team=team,
+            requester=requester,
+            purpose=purpose,
+            notes=notes,
+            decision_note="Internal admin note",
+            start_time=start,
+            end_time=end,
+            original_start_time=start,
+            original_end_time=end,
+            status=status_val,
+        )
+
+    def test_anonymous_cannot_access_current_meeting(self):
+        res = self.client.get("/api/bookings/current-meeting/")
+        self.assertEqual(res.status_code, status.HTTP_401_UNAUTHORIZED)
+
+    def test_empty_room_and_non_occupying_statuses_return_available(self):
+        t0 = self._today_dhaka_midday()
+        for idx, st in enumerate(
+            [
+                Booking.Status.PENDING,
+                Booking.Status.REJECTED,
+                Booking.Status.CANCELLED,
+                Booking.Status.EXPIRED,
+                Booking.Status.AWAITING_RESCHEDULE,
+            ]
+        ):
+            self._make_booking(
+                team=self.team_a,
+                requester=self.member_a,
+                start=t0 - timedelta(minutes=10),
+                end=t0 + timedelta(minutes=50),
+                status_val=st,
+                purpose=f"Ignored {idx}",
+            )
+
+        # Naturally expired approved booking must not occupy room
+        self._make_booking(
+            team=self.team_a,
+            requester=self.member_a,
+            start=t0 - timedelta(hours=2),
+            end=t0 - timedelta(hours=1),
+            status_val=Booking.Status.APPROVED,
+            purpose="Elapsed Meeting",
+        )
+
+        self.client.force_authenticate(user=self.member_b)
+        with patch("bookings.lifecycle_views.timezone.now", return_value=t0):
+            res = self.client.get("/api/bookings/current-meeting/")
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        rs = res.data["data"]["room_status"]
+        self.assertEqual(rs["status"], "AVAILABLE")
+        self.assertFalse(rs["is_occupied"])
+        self.assertIsNone(rs["team_name"])
+        self.assertFalse(rs["is_own_team"])
+        self.assertIsNone(rs["remaining_seconds"])
+
+        # User with no team also receives room_status safely
+        self.client.force_authenticate(user=self.no_team_user)
+        with patch("bookings.lifecycle_views.timezone.now", return_value=t0):
+            res_nt = self.client.get("/api/bookings/current-meeting/")
+        self.assertEqual(res_nt.status_code, status.HTTP_200_OK)
+        self.assertEqual(res_nt.data["data"]["room_status"]["status"], "AVAILABLE")
+
+    def test_cross_team_active_reserved_extension_finish_privacy_and_own_upcoming(self):
+        t0 = self._today_dhaka_midday()
+        b_a = self._make_booking(
+            team=self.team_a,
+            requester=self.member_a,
+            start=t0 - timedelta(minutes=10),
+            end=t0 + timedelta(minutes=50),
+            purpose="Top Secret Board Strategy",
+            notes="Confidential budget numbers",
+        )
+        b_b_upcoming = self._make_booking(
+            team=self.team_b,
+            requester=self.member_b,
+            start=t0 + timedelta(hours=2),
+            end=t0 + timedelta(hours=3),
+            purpose="Priority Team Sync",
+        )
+
+        # 1. Reserved but unstarted -> Team B sees RESERVED + own upcoming preserved
+        self.client.force_authenticate(user=self.member_b)
+        with patch("bookings.lifecycle_views.timezone.now", return_value=t0):
+            res_reserved = self.client.get("/api/bookings/current-meeting/")
+        self.assertEqual(res_reserved.status_code, status.HTTP_200_OK)
+        data_res = res_reserved.data["data"]
+        self.assertIsNone(data_res["active_meeting"])
+        self.assertEqual(data_res["upcoming_meeting"]["id"], b_b_upcoming.id)
+        rs = data_res["room_status"]
+        self.assertEqual(rs["status"], "RESERVED")
+        self.assertTrue(rs["is_occupied"])
+        self.assertEqual(rs["team_name"], "Staging Test Team")
+        self.assertFalse(rs["is_own_team"])
+        self.assertIsNone(rs["remaining_seconds"])
+
+        # 2. Team A starts meeting -> Team B sees IN_PROGRESS, Team A sees active_meeting
+        start_meeting(booking_id=b_a.id, actor=self.member_a, now=t0)
+        with patch("bookings.lifecycle_views.timezone.now", return_value=t0 + timedelta(minutes=5)):
+            res_b = self.client.get("/api/bookings/current-meeting/")
+        rs_b = res_b.data["data"]["room_status"]
+        self.assertEqual(rs_b["status"], "IN_PROGRESS")
+        self.assertEqual(rs_b["team_name"], "Staging Test Team")
+        self.assertFalse(rs_b["is_own_team"])
+        self.assertEqual(rs_b["remaining_seconds"], 45 * 60)
+        self.assertIsNone(res_b.data["data"]["active_meeting"])
+        self.assertEqual(res_b.data["data"]["upcoming_meeting"]["id"], b_b_upcoming.id)
+
+        # Cross-team confidential fields strictly absent
+        self.assertEqual(
+            set(rs_b.keys()),
+            {
+                "status",
+                "is_occupied",
+                "team_name",
+                "is_own_team",
+                "start_time",
+                "end_time",
+                "lifecycle_status",
+                "remaining_seconds",
+            },
+        )
+        serialized_rs = str(rs_b)
+        self.assertNotIn("Top Secret Board Strategy", serialized_rs)
+        self.assertNotIn("Confidential budget numbers", serialized_rs)
+        self.assertNotIn("global_mem_a", serialized_rs)
+        self.assertNotIn("booking_id", rs_b)
+        self.assertNotIn("id", rs_b)
+
+        # Unauthorized cross-team lifecycle mutations remain forbidden
+        self.assertEqual(
+            self.client.post(f"/api/bookings/{b_a.id}/start/").status_code,
+            status.HTTP_403_FORBIDDEN,
+        )
+        self.assertEqual(
+            self.client.post(f"/api/bookings/{b_a.id}/finish/").status_code,
+            status.HTTP_403_FORBIDDEN,
+        )
+        self.assertEqual(
+            self.client.post(
+                f"/api/bookings/{b_a.id}/extensions/",
+                {"requested_minutes": 10},
+                format="json",
+            ).status_code,
+            status.HTTP_403_FORBIDDEN,
+        )
+
+        # Same-team non-requester peer cannot start, finish, or extend
+        peer_a = User.objects.create_user(
+            username="global_peer_a",
+            email="global_peer_a@example.com",
+            password="Password123!",
+            role=User.Role.TEAM_MEMBER,
+            team=self.team_a,
+            is_active=True,
+        )
+        self.client.force_authenticate(user=peer_a)
+        for path, body in (
+            (f"/api/bookings/{b_a.id}/start/", None),
+            (f"/api/bookings/{b_a.id}/finish/", None),
+            (f"/api/bookings/{b_a.id}/extensions/", {"requested_minutes": 10}),
+        ):
+            self.assertEqual(
+                self.client.post(path, body, format="json").status_code,
+                status.HTTP_403_FORBIDDEN,
+            )
+        self.client.force_authenticate(user=self.member_b)
+
+        # Public availability still omits team names
+        pub = self.client.get("/api/public/room-availability/")
+        self.assertEqual(pub.status_code, status.HTTP_200_OK)
+        self.assertNotIn("Staging Test Team", str(pub.data))
+
+        # 3. Team A sees own active_meeting and is_own_team=True
+        self.client.force_authenticate(user=self.member_a)
+        with patch("bookings.lifecycle_views.timezone.now", return_value=t0 + timedelta(minutes=5)):
+            res_a = self.client.get("/api/bookings/current-meeting/")
+        self.assertEqual(res_a.data["data"]["active_meeting"]["id"], b_a.id)
+        self.assertTrue(res_a.data["data"]["room_status"]["is_own_team"])
+
+        # 4. Extension updates effective end time & remaining_seconds
+        request_meeting_extension(
+            booking_id=b_a.id,
+            actor=self.member_a,
+            requested_minutes=15,
+            note="Need extra 15m",
+            now=t0 + timedelta(minutes=10),
+        )
+        self.client.force_authenticate(user=self.member_b)
+        with patch(
+            "bookings.lifecycle_views.timezone.now",
+            return_value=t0 + timedelta(minutes=10),
+        ):
+            res_ext = self.client.get("/api/bookings/current-meeting/")
+        self.assertEqual(res_ext.data["data"]["room_status"]["remaining_seconds"], 55 * 60)
+
+        # 5. Early finish immediately releases room -> AVAILABLE
+        finish_meeting(booking_id=b_a.id, actor=self.member_a, now=t0 + timedelta(minutes=15))
+        with patch(
+            "bookings.lifecycle_views.timezone.now",
+            return_value=t0 + timedelta(minutes=15),
+        ):
+            res_fin = self.client.get("/api/bookings/current-meeting/")
+        self.assertEqual(res_fin.data["data"]["room_status"]["status"], "AVAILABLE")
+        self.assertFalse(res_fin.data["data"]["room_status"]["is_occupied"])
+
+    def test_early_start_updates_global_room_status_and_dhaka_day_boundary(self):
+        t0 = self._today_dhaka_midday()
+        b_future = self._make_booking(
+            team=self.team_a,
+            requester=self.member_a,
+            start=t0 + timedelta(hours=1),
+            end=t0 + timedelta(hours=2),
+        )
+        start_meeting(booking_id=b_future.id, actor=self.member_a, now=t0)
+        self.client.force_authenticate(user=self.member_b)
+        with patch("bookings.lifecycle_views.timezone.now", return_value=t0 + timedelta(minutes=1)):
+            res = self.client.get("/api/bookings/current-meeting/")
+        rs = res.data["data"]["room_status"]
+        self.assertEqual(rs["status"], "IN_PROGRESS")
+        self.assertEqual(rs["team_name"], "Staging Test Team")
+        self.assertGreater(rs["remaining_seconds"], 100 * 60)
+
+        # Asia/Dhaka midnight boundary (17:59 UTC == 23:59 Asia/Dhaka)
+        dhaka = dt_timezone(timedelta(hours=6))
+        today = timezone.now().astimezone(dhaka).date()
+        late_start = datetime.combine(today, time(23, 30), tzinfo=dhaka).astimezone(
+            dt_timezone.utc
+        )
+        late_end = late_start + timedelta(hours=1)
+        b_late = self._make_booking(
+            team=self.team_b,
+            requester=self.member_b,
+            start=late_start,
+            end=late_end,
+        )
+        finish_meeting(booking_id=b_future.id, actor=self.member_a, now=late_start)
+        with patch(
+            "bookings.lifecycle_views.timezone.now",
+            return_value=late_start + timedelta(minutes=10),
+        ):
+            res_late = self.client.get("/api/bookings/current-meeting/")
+        self.assertEqual(res_late.data["data"]["room_status"]["status"], "RESERVED")
+        self.assertEqual(res_late.data["data"]["room_status"]["team_name"], "Staging Priority Team")
+        self.assertEqual(
+            res_late.data["data"]["room_status"]["start_time"],
+            b_late.start_time.isoformat(),
+        )
 
 

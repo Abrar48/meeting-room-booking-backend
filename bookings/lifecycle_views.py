@@ -15,6 +15,7 @@ from bookings.lifecycle_services import (
     approve_extension_request,
     calculate_extension_impact,
     finish_meeting,
+    get_global_room_status,
     get_public_room_availability,
     modify_pending_extension,
     reject_extension_request,
@@ -112,6 +113,11 @@ class CurrentMeetingView(APIView):
                         "server_time": now_utc.isoformat(),
                         "active_meeting": None,
                         "upcoming_meeting": None,
+                        "upcoming_meetings": [],
+                        "room_status": get_global_room_status(
+                            viewer_team_id=None,
+                            now=now_utc,
+                        ),
                         "policies": _policies_payload(),
                     },
                     status_code=status.HTTP_200_OK,
@@ -167,6 +173,10 @@ class CurrentMeetingView(APIView):
                 "upcoming_meetings": BookingDetailSerializer(
                     upcoming_list, many=True, context=ctx
                 ).data,
+                "room_status": get_global_room_status(
+                    viewer_team_id=user.team_id,
+                    now=now_utc,
+                ),
                 "policies": _policies_payload(),
             },
             status_code=status.HTTP_200_OK,
