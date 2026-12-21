@@ -8,6 +8,7 @@ from bookings.lifecycle_views import (
     FinishMeetingView,
     StartMeetingView,
 )
+from bookings.note_views import MemberMeetingNoteView
 from bookings.reschedule_views import (
     BookingRescheduleAvailabilityView,
     BookingRescheduleRequestListCreateView,
@@ -128,5 +129,15 @@ urlpatterns = [
         "<int:booking_id>/reschedule-requests/<int:request_id>/withdraw",
         BookingRescheduleRequestWithdrawView.as_view(),
         name="booking-reschedule-request-withdraw-no-slash",
+    ),
+    path(
+        "<int:booking_id>/notes/me/",
+        MemberMeetingNoteView.as_view(),
+        name="booking-note-me",
+    ),
+    path(
+        "<int:booking_id>/notes/me",
+        MemberMeetingNoteView.as_view(),
+        name="booking-note-me-no-slash",
     ),
 ]

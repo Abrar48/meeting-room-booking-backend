@@ -24,6 +24,7 @@ from bookings.lifecycle_views import (
     AdminExtensionRejectView,
     AdminExtensionRequestListView,
 )
+from bookings.note_views import AdminBookingNotesListView
 from bookings.reassign_views import AdminReassignBookingView
 from bookings.reschedule_views import (
     AdminAssignSlotView,
@@ -313,5 +314,15 @@ urlpatterns = [
         "registration-requests/<int:request_id>/reject",
         AdminRegistrationRejectView.as_view(),
         name="admin-registration-request-reject-no-slash",
+    ),
+    path(
+        "bookings/<int:booking_id>/notes/",
+        AdminBookingNotesListView.as_view(),
+        name="admin-booking-notes",
+    ),
+    path(
+        "bookings/<int:booking_id>/notes",
+        AdminBookingNotesListView.as_view(),
+        name="admin-booking-notes-no-slash",
     ),
 ]

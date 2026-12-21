@@ -504,3 +504,38 @@ class EmailOutboxJob(models.Model):
 
     def __str__(self):
         return f"EmailOutboxJob #{self.id} [{self.status}] {self.event_type}"
+
+
+class MeetingNote(models.Model):
+    """Individual typed meeting note per booking and author (kept separate from Booking.notes)."""
+
+    booking = models.ForeignKey(
+        Booking,
+        on_delete=models.CASCADE,
+        related_name="member_notes",
+    )
+    author = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="meeting_notes",
+    )
+    content = models.TextField(blank=True, default="")
+    revision = models.PositiveIntegerField(default=1)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = "meeting_notes"
+        ordering = ["created_at", "id"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["booking", "author"],
+                name="unique_meeting_note_per_booking_author",
+            ),
+        ]
+        indexes = [
+            models.Index(fields=["booking", "updated_at"]),
+        ]
+
+    def __str__(self):
+        return f"MeetingNote #{self.id} (booking={self.booking_id}, author={self.author_id})"
