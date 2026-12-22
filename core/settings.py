@@ -303,4 +303,20 @@ SIMPLE_JWT = {
     "AUTH_HEADER_TYPES": ("Bearer",),
 }
 
+# AI Meeting Summary configuration (disabled by default; never hardcode secrets)
+MEETING_AI_ENABLED = os.getenv('MEETING_AI_ENABLED', 'False').strip().lower() == 'true'
+GROQ_API_KEY = os.getenv('GROQ_API_KEY', '').strip()
+GROQ_MODEL = os.getenv('GROQ_MODEL', 'qwen/qwen3.8-27b').strip() or 'qwen/qwen3.8-27b'
+GROQ_API_BASE_URL = (
+    os.getenv('GROQ_API_BASE_URL', 'https://api.groq.com/openai/v1').strip().rstrip('/')
+)
+MEETING_AI_TIMEOUT_SECONDS = int(os.getenv('MEETING_AI_TIMEOUT_SECONDS', '30') or '30')
+MEETING_AI_REQUEST_DEADLINE_SECONDS = int(
+    os.getenv('MEETING_AI_REQUEST_DEADLINE_SECONDS', '45') or '45'
+)
+MEETING_AI_LEASE_SECONDS = int(os.getenv('MEETING_AI_LEASE_SECONDS', '90') or '90')
+MEETING_AI_MAX_INPUT_TOKENS = int(os.getenv('MEETING_AI_MAX_INPUT_TOKENS', '4000') or '4000')
+MEETING_AI_MAX_OUTPUT_TOKENS = int(os.getenv('MEETING_AI_MAX_OUTPUT_TOKENS', '2048') or '2048')
+MEETING_AI_MAX_RETRIES = int(os.getenv('MEETING_AI_MAX_RETRIES', '1') or '1')
+
 

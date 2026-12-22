@@ -36,6 +36,10 @@ from bookings.reschedule_views import (
     AdminRescheduleRequestPreviewView,
     AdminRescheduleRequestRejectView,
 )
+from bookings.summary_views import (
+    AdminBookingSummaryGenerateView,
+    AdminBookingSummaryView,
+)
 from bookings.views import (
     AdminApproveBookingView,
     AdminBookingListView,
@@ -324,5 +328,25 @@ urlpatterns = [
         "bookings/<int:booking_id>/notes",
         AdminBookingNotesListView.as_view(),
         name="admin-booking-notes-no-slash",
+    ),
+    path(
+        "bookings/<int:booking_id>/summary/",
+        AdminBookingSummaryView.as_view(),
+        name="admin-booking-summary",
+    ),
+    path(
+        "bookings/<int:booking_id>/summary",
+        AdminBookingSummaryView.as_view(),
+        name="admin-booking-summary-no-slash",
+    ),
+    path(
+        "bookings/<int:booking_id>/summary/generate/",
+        AdminBookingSummaryGenerateView.as_view(),
+        name="admin-booking-summary-generate",
+    ),
+    path(
+        "bookings/<int:booking_id>/summary/generate",
+        AdminBookingSummaryGenerateView.as_view(),
+        name="admin-booking-summary-generate-no-slash",
     ),
 ]

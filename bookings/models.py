@@ -539,3 +539,82 @@ class MeetingNote(models.Model):
 
     def __str__(self):
         return f"MeetingNote #{self.id} (booking={self.booking_id}, author={self.author_id})"
+
+
+class MeetingSummary(models.Model):
+    """Stores the current structured bilingual AI summary per booking.
+
+    Attempt fields are kept separate from completed summary fields so a failed
+    regeneration never overwrites the last valid saved summary.
+    """
+
+    class Status(models.TextChoices):
+        GENERATING = "GENERATING", "Generating"
+        COMPLETED = "COMPLETED", "Completed"
+        FAILED = "FAILED", "Failed"
+
+    booking = models.OneToOneField(
+        Booking,
+        on_delete=models.CASCADE,
+        related_name="ai_summary",
+    )
+    requested_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="requested_meeting_summaries",
+    )
+    completed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="completed_meeting_summaries",
+    )
+
+    status = models.CharField(
+        max_length=20,
+        choices=Status.choices,
+        default=Status.GENERATING,
+        db_index=True,
+    )
+    attempt_id = models.UUIDField(null=True, blank=True)
+    attempt_started_at = models.DateTimeField(null=True, blank=True)
+    attempt_completed_at = models.DateTimeField(null=True, blank=True)
+    lease_expires_at = models.DateTimeField(null=True, blank=True)
+    attempt_source_fingerprint = models.CharField(max_length=64, blank=True, default="")
+    last_error_code = models.CharField(max_length=64, blank=True, default="")
+    last_error_message = models.CharField(max_length=255, blank=True, default="")
+
+    bengali_summary = models.JSONField(null=True, blank=True)
+    english_summary = models.JSONField(null=True, blank=True)
+    provider = models.CharField(max_length=32, default="groq")
+    model_name = models.CharField(max_length=128, blank=True, default="")
+    prompt_version = models.CharField(max_length=32, blank=True, default="")
+    schema_version = models.CharField(max_length=32, blank=True, default="")
+    source_note_count = models.PositiveIntegerField(default=0)
+    source_fingerprint = models.CharField(max_length=64, blank=True, default="")
+    source_manifest = models.JSONField(default=list, blank=True)
+    usage_metadata = models.JSONField(default=dict, blank=True)
+    completed_at = models.DateTimeField(null=True, blank=True)
+
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = "meeting_summaries"
+        indexes = [
+            models.Index(fields=["status", "lease_expires_at"]),
+        ]
+
+    @property
+    def has_completed_summary(self) -> bool:
+        return (
+            self.completed_at is not None
+            and isinstance(self.bengali_summary, dict)
+            and isinstance(self.english_summary, dict)
+        )
+
+    def __str__(self):
+        return f"MeetingSummary #{self.id} (booking={self.booking_id}, status={self.status})"
