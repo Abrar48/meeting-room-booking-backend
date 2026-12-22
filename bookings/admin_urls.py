@@ -18,6 +18,10 @@ from bookings.email_views import (
     AdminEmailDeliveryStatusView,
     AdminEmailSettingsView,
 )
+from bookings.handwritten_views import (
+    AdminHandwrittenNoteImageView,
+    AdminHandwrittenNoteListView,
+)
 from bookings.lifecycle_views import (
     AdminExtensionApproveView,
     AdminExtensionPreviewView,
@@ -348,5 +352,25 @@ urlpatterns = [
         "bookings/<int:booking_id>/summary/generate",
         AdminBookingSummaryGenerateView.as_view(),
         name="admin-booking-summary-generate-no-slash",
+    ),
+    path(
+        "bookings/<int:booking_id>/handwritten-notes/",
+        AdminHandwrittenNoteListView.as_view(),
+        name="admin-booking-handwritten-notes",
+    ),
+    path(
+        "bookings/<int:booking_id>/handwritten-notes",
+        AdminHandwrittenNoteListView.as_view(),
+        name="admin-booking-handwritten-notes-no-slash",
+    ),
+    path(
+        "bookings/<int:booking_id>/handwritten-notes/<int:note_id>/image/",
+        AdminHandwrittenNoteImageView.as_view(),
+        name="admin-booking-handwritten-note-image",
+    ),
+    path(
+        "bookings/<int:booking_id>/handwritten-notes/<int:note_id>/image",
+        AdminHandwrittenNoteImageView.as_view(),
+        name="admin-booking-handwritten-note-image-no-slash",
     ),
 ]

@@ -1,5 +1,10 @@
 from django.urls import path
 
+from bookings.handwritten_views import (
+    MemberHandwrittenNoteImageView,
+    MemberHandwrittenNoteListCreateView,
+    MemberHandwrittenNoteReviewView,
+)
 from bookings.lifecycle_views import (
     BookingExtensionListCreateView,
     BookingExtensionModifyView,
@@ -139,5 +144,35 @@ urlpatterns = [
         "<int:booking_id>/notes/me",
         MemberMeetingNoteView.as_view(),
         name="booking-note-me-no-slash",
+    ),
+    path(
+        "<int:booking_id>/handwritten-notes/",
+        MemberHandwrittenNoteListCreateView.as_view(),
+        name="booking-handwritten-notes",
+    ),
+    path(
+        "<int:booking_id>/handwritten-notes",
+        MemberHandwrittenNoteListCreateView.as_view(),
+        name="booking-handwritten-notes-no-slash",
+    ),
+    path(
+        "<int:booking_id>/handwritten-notes/<int:note_id>/image/",
+        MemberHandwrittenNoteImageView.as_view(),
+        name="booking-handwritten-note-image",
+    ),
+    path(
+        "<int:booking_id>/handwritten-notes/<int:note_id>/image",
+        MemberHandwrittenNoteImageView.as_view(),
+        name="booking-handwritten-note-image-no-slash",
+    ),
+    path(
+        "<int:booking_id>/handwritten-notes/<int:note_id>/review/",
+        MemberHandwrittenNoteReviewView.as_view(),
+        name="booking-handwritten-note-review",
+    ),
+    path(
+        "<int:booking_id>/handwritten-notes/<int:note_id>/review",
+        MemberHandwrittenNoteReviewView.as_view(),
+        name="booking-handwritten-note-review-no-slash",
     ),
 ]

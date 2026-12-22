@@ -618,3 +618,68 @@ class MeetingSummary(models.Model):
 
     def __str__(self):
         return f"MeetingSummary #{self.id} (booking={self.booking_id}, status={self.status})"
+
+
+class HandwrittenMeetingNote(models.Model):
+    """Stores a private normalized handwritten meeting note page per booking and author.
+
+    Kept strictly separate from typed MeetingNote and excluded from MeetingSummary
+    until human-reviewed text is explicitly confirmed and integrated in a later task.
+    """
+
+    class ReviewStatus(models.TextChoices):
+        UNVERIFIED = "UNVERIFIED", "Unverified"
+        CONFIRMED = "CONFIRMED", "Confirmed"
+
+    booking = models.ForeignKey(
+        Booking,
+        on_delete=models.CASCADE,
+        related_name="handwritten_notes",
+    )
+    author = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="handwritten_meeting_notes",
+    )
+    page_number = models.PositiveSmallIntegerField(default=1)
+
+    # Private compressed binary storage (never included in JSON list/detail serializers)
+    image_data = models.BinaryField()
+    content_type = models.CharField(max_length=32)
+    original_filename = models.CharField(max_length=120, blank=True, default="")
+    size_bytes = models.PositiveIntegerField()
+    width = models.PositiveIntegerField()
+    height = models.PositiveIntegerField()
+
+    ocr_draft_text = models.TextField(blank=True, default="")
+    reviewed_text = models.TextField(blank=True, default="")
+    review_status = models.CharField(
+        max_length=20,
+        choices=ReviewStatus.choices,
+        default=ReviewStatus.UNVERIFIED,
+        db_index=True,
+    )
+    revision = models.PositiveIntegerField(default=1)
+    confirmed_at = models.DateTimeField(null=True, blank=True)
+
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = "handwritten_meeting_notes"
+        ordering = ["page_number", "created_at", "id"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["booking", "author", "page_number"],
+                name="unique_handwritten_page_per_booking_author",
+            ),
+        ]
+        indexes = [
+            models.Index(fields=["booking", "author", "created_at"]),
+        ]
+
+    def __str__(self):
+        return (
+            f"HandwrittenMeetingNote #{self.id} "
+            f"(booking={self.booking_id}, author={self.author_id}, page={self.page_number})"
+        )
