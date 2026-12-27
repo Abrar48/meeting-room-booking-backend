@@ -191,7 +191,30 @@ class HandwrittenMeetingNotesTests(_HandwrittenBaseMixin, APITestCase):
             self.assertEqual(r_sz.status_code, status.HTTP_400_BAD_REQUEST)
             self.assertEqual(r_sz.data["data"]["error_code"], "IMAGE_UPLOAD_TOO_LARGE")
 
+        # Default limit is 10 MB; >10 MB rejected with 10 MB message, ~6 MB valid JPEG accepted
+        r_list = self.client.get(f"/api/bookings/{booking.id}/handwritten-notes/")
+        self.assertEqual(r_list.data["data"]["limits"]["max_upload_bytes"], 10 * 1024 * 1024)
+        over_10mb = b"x" * (10 * 1024 * 1024 + 1)
+        r_over = self.client.post(
+            f"/api/bookings/{booking.id}/handwritten-notes/",
+            {"image": SimpleUploadedFile("over10.jpg", over_10mb, "image/jpeg")},
+            format="multipart",
+        )
+        self.assertEqual(r_over.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(r_over.data["data"]["error_code"], "IMAGE_UPLOAD_TOO_LARGE")
+        self.assertIn("10 MB", r_over.data["message"])
+
         self.assertEqual(HandwrittenMeetingNote.objects.count(), 0)
+
+        # Valid JPEG padded with benign trailing bytes to ~6 MB (>5 MB, <10 MB) is accepted
+        jpg_6mb = jpg + (b"\x00" * (6 * 1024 * 1024 - len(jpg)))
+        r_6mb = self.client.post(
+            f"/api/bookings/{booking.id}/handwritten-notes/",
+            {"image": SimpleUploadedFile("six_mb.jpg", jpg_6mb, "image/jpeg")},
+            format="multipart",
+        )
+        self.assertEqual(r_6mb.status_code, status.HTTP_201_CREATED)
+        self.assertLessEqual(r_6mb.data["data"]["note"]["size_bytes"], 1 * 1024 * 1024)
 
     def test_max_pages_enforced_and_eligibility_windows(self):
         # Unstarted booking rejected

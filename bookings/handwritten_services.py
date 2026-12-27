@@ -46,7 +46,7 @@ class NormalizedImageResult:
 def get_handwritten_limits() -> dict[str, int]:
     return {
         "max_upload_bytes": int(
-            getattr(settings, "HANDWRITTEN_NOTE_MAX_UPLOAD_BYTES", 5 * 1024 * 1024)
+            getattr(settings, "HANDWRITTEN_NOTE_MAX_UPLOAD_BYTES", 10 * 1024 * 1024)
         ),
         "max_stored_bytes": int(
             getattr(settings, "HANDWRITTEN_NOTE_MAX_STORED_BYTES", 1 * 1024 * 1024)

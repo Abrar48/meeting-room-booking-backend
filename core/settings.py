@@ -321,7 +321,7 @@ MEETING_AI_MAX_RETRIES = int(os.getenv('MEETING_AI_MAX_RETRIES', '1') or '1')
 
 # Handwritten Meeting Notes pilot upload limits (private DB storage)
 HANDWRITTEN_NOTE_MAX_UPLOAD_BYTES = int(
-    os.getenv('HANDWRITTEN_NOTE_MAX_UPLOAD_BYTES', str(5 * 1024 * 1024)) or str(5 * 1024 * 1024)
+    os.getenv('HANDWRITTEN_NOTE_MAX_UPLOAD_BYTES', str(10 * 1024 * 1024)) or str(10 * 1024 * 1024)
 )
 HANDWRITTEN_NOTE_MAX_STORED_BYTES = int(
     os.getenv('HANDWRITTEN_NOTE_MAX_STORED_BYTES', str(1 * 1024 * 1024)) or str(1 * 1024 * 1024)
