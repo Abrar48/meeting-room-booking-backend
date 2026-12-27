@@ -336,4 +336,15 @@ HANDWRITTEN_NOTE_MAX_DIMENSION = int(
     os.getenv('HANDWRITTEN_NOTE_MAX_DIMENSION', '2048') or '2048'
 )
 
+# Handwritten Meeting Notes AI OCR configuration (disabled by default; reuses GROQ_API_KEY)
+MEETING_OCR_ENABLED = os.getenv('MEETING_OCR_ENABLED', 'False').strip().lower() == 'true'
+MEETING_OCR_MODEL = os.getenv('MEETING_OCR_MODEL', '').strip() or GROQ_MODEL
+MEETING_OCR_MAX_OUTPUT_TOKENS = int(os.getenv('MEETING_OCR_MAX_OUTPUT_TOKENS', '1024') or '1024')
+MEETING_OCR_TIMEOUT_SECONDS = int(os.getenv('MEETING_OCR_TIMEOUT_SECONDS', '30') or '30')
+MEETING_OCR_REQUEST_DEADLINE_SECONDS = int(
+    os.getenv('MEETING_OCR_REQUEST_DEADLINE_SECONDS', '45') or '45'
+)
+MEETING_OCR_LEASE_SECONDS = int(os.getenv('MEETING_OCR_LEASE_SECONDS', '90') or '90')
+MEETING_OCR_MAX_RETRIES = int(os.getenv('MEETING_OCR_MAX_RETRIES', '1') or '1')
+
 

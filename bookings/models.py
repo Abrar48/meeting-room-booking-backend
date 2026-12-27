@@ -631,6 +631,12 @@ class HandwrittenMeetingNote(models.Model):
         UNVERIFIED = "UNVERIFIED", "Unverified"
         CONFIRMED = "CONFIRMED", "Confirmed"
 
+    class OcrStatus(models.TextChoices):
+        NOT_REQUESTED = "NOT_REQUESTED", "Not Requested"
+        PROCESSING = "PROCESSING", "Processing"
+        COMPLETED = "COMPLETED", "Completed"
+        FAILED = "FAILED", "Failed"
+
     booking = models.ForeignKey(
         Booking,
         on_delete=models.CASCADE,
@@ -662,6 +668,24 @@ class HandwrittenMeetingNote(models.Model):
     revision = models.PositiveIntegerField(default=1)
     confirmed_at = models.DateTimeField(null=True, blank=True)
 
+    # AI OCR tracking (kept strictly separate from human-reviewed text & confirmation)
+    ocr_status = models.CharField(
+        max_length=20,
+        choices=OcrStatus.choices,
+        default=OcrStatus.NOT_REQUESTED,
+        db_index=True,
+    )
+    ocr_attempt_id = models.UUIDField(null=True, blank=True)
+    ocr_attempt_started_at = models.DateTimeField(null=True, blank=True)
+    ocr_attempt_completed_at = models.DateTimeField(null=True, blank=True)
+    ocr_lease_expires_at = models.DateTimeField(null=True, blank=True)
+    ocr_provider = models.CharField(max_length=32, blank=True, default="")
+    ocr_model_name = models.CharField(max_length=128, blank=True, default="")
+    ocr_prompt_version = models.CharField(max_length=32, blank=True, default="")
+    ocr_usage_metadata = models.JSONField(default=dict, blank=True)
+    ocr_last_error_code = models.CharField(max_length=64, blank=True, default="")
+    ocr_last_error_message = models.TextField(blank=True, default="")
+
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -676,6 +700,7 @@ class HandwrittenMeetingNote(models.Model):
         ]
         indexes = [
             models.Index(fields=["booking", "author", "created_at"]),
+            models.Index(fields=["ocr_status", "ocr_lease_expires_at"]),
         ]
 
     def __str__(self):

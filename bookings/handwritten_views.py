@@ -23,6 +23,7 @@ from bookings.note_views import (
     _no_store,
     _parse_bounded_int,
 )
+from bookings.ocr_services import OcrError, run_handwritten_note_ocr
 from core.responses import api_response
 
 
@@ -42,6 +43,19 @@ def _serialize_metadata(note: HandwrittenMeetingNote, *, include_author: bool = 
         "review_status": note.review_status,
         "revision": note.revision,
         "confirmed_at": note.confirmed_at.isoformat() if note.confirmed_at else None,
+        "ocr_status": note.ocr_status,
+        "ocr_attempt_started_at": (
+            note.ocr_attempt_started_at.isoformat() if note.ocr_attempt_started_at else None
+        ),
+        "ocr_attempt_completed_at": (
+            note.ocr_attempt_completed_at.isoformat() if note.ocr_attempt_completed_at else None
+        ),
+        "ocr_provider": note.ocr_provider,
+        "ocr_model_name": note.ocr_model_name,
+        "ocr_prompt_version": note.ocr_prompt_version,
+        "ocr_usage_metadata": note.ocr_usage_metadata,
+        "ocr_last_error_code": note.ocr_last_error_code or None,
+        "ocr_last_error_message": note.ocr_last_error_message or None,
         "created_at": note.created_at.isoformat(),
         "updated_at": note.updated_at.isoformat(),
     }
@@ -518,3 +532,43 @@ class AdminHandwrittenNoteImageView(_NoStoreAPIView):
 
 # Re-export User role check helper reference guard
 _ = User.Role.ADMIN
+
+
+class MemberHandwrittenNoteOcrView(_NoStoreAPIView):
+    """POST /api/bookings/<booking_id>/handwritten-notes/<note_id>/ocr/
+
+    Triggers AI OCR extraction for the authenticated member's own handwritten note.
+    Never overwrites human-reviewed text or confirmed status.
+    """
+
+    permission_classes = [requireAuth]
+
+    def post(self, request, booking_id: int, note_id: int):
+        try:
+            note, eligibility = run_handwritten_note_ocr(
+                booking_id=booking_id,
+                note_id=note_id,
+                actor=request.user,
+            )
+        except OcrError as exc:
+            return _no_store(
+                api_response(
+                    status_text="error",
+                    message=exc.message,
+                    data={"error_code": exc.code},
+                    status_code=exc.http_status,
+                )
+            )
+
+        return _no_store(
+            api_response(
+                status_text="success",
+                message="Handwritten note OCR extraction completed successfully.",
+                data={
+                    "booking_id": booking_id,
+                    "note": _serialize_metadata(note),
+                    "eligibility": eligibility,
+                },
+                status_code=status.HTTP_200_OK,
+            )
+        )
