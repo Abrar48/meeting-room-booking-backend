@@ -385,7 +385,7 @@ class HandwrittenOcrTests(_HandwrittenBaseMixin, APITestCase):
         self.assertEqual(m_429.call_count, 2)
 
     @override_settings(**ENABLED_OCR_SETTINGS)
-    def test_meeting_summary_source_collection_excludes_ocr_and_reviewed_handwritten_text(self):
+    def test_meeting_summary_excludes_ocr_and_unverified_but_includes_confirmed_handwritten(self):
         booking = self._make_active_booking()
         MeetingNote.objects.create(
             booking=booking,
@@ -395,19 +395,32 @@ class HandwrittenOcrTests(_HandwrittenBaseMixin, APITestCase):
         _create_handwritten_note(
             booking,
             self.member_a1,
+            page_number=1,
             ocr_draft_text="SECRET_UNVERIFIED_OCR_TEXT",
-            reviewed_text="SECRET_REVIEWED_HANDWRITTEN_TEXT",
+            reviewed_text="CONFIRMED_REVIEWED_HANDWRITTEN_TEXT",
             review_status=HandwrittenMeetingNote.ReviewStatus.CONFIRMED,
             confirmed_at=timezone.now(),
+            ocr_status=HandwrittenMeetingNote.OcrStatus.COMPLETED,
+        )
+        _create_handwritten_note(
+            booking,
+            self.member_a1,
+            page_number=2,
+            ocr_draft_text="SECRET_PAGE2_OCR_DRAFT",
+            reviewed_text="UNVERIFIED_PAGE2_REVIEWED_TEXT",
+            review_status=HandwrittenMeetingNote.ReviewStatus.UNVERIFIED,
+            confirmed_at=None,
             ocr_status=HandwrittenMeetingNote.OcrStatus.COMPLETED,
         )
 
         collected = collect_source_notes(booking)
         combined = collected["combined_text"]
-        self.assertEqual(collected["count"], 1)
+        self.assertEqual(collected["count"], 2)
         self.assertIn("Typed official meeting note.", combined)
+        self.assertIn("CONFIRMED_REVIEWED_HANDWRITTEN_TEXT", combined)
         self.assertNotIn("SECRET_UNVERIFIED_OCR_TEXT", combined)
-        self.assertNotIn("SECRET_REVIEWED_HANDWRITTEN_TEXT", combined)
+        self.assertNotIn("SECRET_PAGE2_OCR_DRAFT", combined)
+        self.assertNotIn("UNVERIFIED_PAGE2_REVIEWED_TEXT", combined)
 
 
 class HandwrittenOcrConcurrencyTests(_HandwrittenBaseMixin, TransactionTestCase):
