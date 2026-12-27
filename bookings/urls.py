@@ -1,6 +1,7 @@
 from django.urls import path
 
 from bookings.handwritten_views import (
+    MemberHandwrittenNoteDetailView,
     MemberHandwrittenNoteImageView,
     MemberHandwrittenNoteListCreateView,
     MemberHandwrittenNoteOcrView,
@@ -155,6 +156,16 @@ urlpatterns = [
         "<int:booking_id>/handwritten-notes",
         MemberHandwrittenNoteListCreateView.as_view(),
         name="booking-handwritten-notes-no-slash",
+    ),
+    path(
+        "<int:booking_id>/handwritten-notes/<int:note_id>/",
+        MemberHandwrittenNoteDetailView.as_view(),
+        name="booking-handwritten-note-detail",
+    ),
+    path(
+        "<int:booking_id>/handwritten-notes/<int:note_id>",
+        MemberHandwrittenNoteDetailView.as_view(),
+        name="booking-handwritten-note-detail-no-slash",
     ),
     path(
         "<int:booking_id>/handwritten-notes/<int:note_id>/image/",

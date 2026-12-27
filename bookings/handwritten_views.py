@@ -254,8 +254,8 @@ class MemberHandwrittenNoteListCreateView(_NoStoreAPIView):
                 existing_qs = HandwrittenMeetingNote.objects.select_for_update().filter(
                     booking=booking, author=request.user
                 )
-                existing_count = existing_qs.count()
-                if existing_count >= max_pages:
+                existing_pages = list(existing_qs.values_list("page_number", flat=True))
+                if len(existing_pages) >= max_pages:
                     return _no_store(
                         api_response(
                             status_text="error",
@@ -268,7 +268,8 @@ class MemberHandwrittenNoteListCreateView(_NoStoreAPIView):
                         )
                     )
 
-                next_page = existing_count + 1
+                used_pages = set(existing_pages)
+                next_page = next(p for p in range(1, max_pages + 1) if p not in used_pages)
                 note = HandwrittenMeetingNote.objects.create(
                     booking=booking,
                     author=request.user,
@@ -309,10 +310,121 @@ class MemberHandwrittenNoteListCreateView(_NoStoreAPIView):
         )
 
 
-class MemberHandwrittenNoteImageView(_NoStoreAPIView):
-    """GET /api/bookings/<booking_id>/handwritten-notes/<note_id>/image/"""
+class MemberHandwrittenNoteDetailView(_NoStoreAPIView):
+    """DELETE /api/bookings/<booking_id>/handwritten-notes/<note_id>/"""
 
     permission_classes = [requireAuth]
+
+    def delete(self, request, booking_id: int, note_id: int):
+        if request.user.role == User.Role.ADMIN:
+            return _no_store(
+                api_response(
+                    status_text="error",
+                    message="Administrators cannot delete member handwritten notes.",
+                    data={"error_code": "ADMIN_READ_ONLY"},
+                    status_code=status.HTTP_403_FORBIDDEN,
+                )
+            )
+
+        with transaction.atomic():
+            booking = (
+                Booking.objects.select_for_update()
+                .select_related("team")
+                .filter(pk=booking_id)
+                .first()
+            )
+            if booking is None:
+                return _no_store(
+                    api_response(
+                        status_text="error",
+                        message="Booking not found.",
+                        data={},
+                        status_code=status.HTTP_404_NOT_FOUND,
+                    )
+                )
+
+            if not _is_authorized_for_booking(request.user, booking):
+                return _no_store(
+                    api_response(
+                        status_text="error",
+                        message="You do not have permission to delete notes for this booking.",
+                        data={},
+                        status_code=status.HTTP_403_FORBIDDEN,
+                    )
+                )
+
+            now_utc = timezone.now()
+            eligibility = evaluate_note_edit_eligibility(booking, now=now_utc)
+            if not eligibility["can_edit"]:
+                return _no_store(
+                    api_response(
+                        status_text="error",
+                        message=eligibility["blocked_reason"]
+                        or "Handwritten note deletion is not available.",
+                        data={"eligibility": eligibility},
+                        status_code=status.HTTP_409_CONFLICT,
+                    )
+                )
+
+            note = (
+                HandwrittenMeetingNote.objects.defer("image_data")
+                .select_for_update()
+                .filter(pk=note_id, booking_id=booking.id, author_id=request.user.id)
+                .first()
+            )
+            if note is None:
+                return _no_store(
+                    api_response(
+                        status_text="error",
+                        message="Handwritten note not found.",
+                        data={},
+                        status_code=status.HTTP_404_NOT_FOUND,
+                    )
+                )
+
+            if (
+                note.ocr_status == HandwrittenMeetingNote.OcrStatus.PROCESSING
+                and note.ocr_lease_expires_at is not None
+                and note.ocr_lease_expires_at > now_utc
+            ):
+                return _no_store(
+                    api_response(
+                        status_text="error",
+                        message=(
+                            "Cannot delete this handwritten note while OCR extraction "
+                            "is in progress."
+                        ),
+                        data={"error_code": "OCR_IN_PROGRESS"},
+                        status_code=status.HTTP_409_CONFLICT,
+                    )
+                )
+
+            deleted_id = note.id
+            deleted_page = note.page_number
+            note.delete()
+
+        return _no_store(
+            api_response(
+                status_text="success",
+                message="Handwritten meeting note deleted successfully.",
+                data={
+                    "booking_id": booking.id,
+                    "deleted_note_id": deleted_id,
+                    "page_number": deleted_page,
+                },
+                status_code=status.HTTP_200_OK,
+            )
+        )
+
+
+class MemberHandwrittenNoteImageView(_NoStoreAPIView):
+    """
+    GET /api/bookings/<booking_id>/handwritten-notes/<note_id>/image/
+    PUT /api/bookings/<booking_id>/handwritten-notes/<note_id>/image/
+    """
+
+    permission_classes = [requireAuth]
+    parser_classes = [MultiPartParser]
 
     def get(self, request, booking_id: int, note_id: int):
         booking = get_object_or_404(Booking.objects.select_related("team"), pk=booking_id)
@@ -340,6 +452,218 @@ class MemberHandwrittenNoteImageView(_NoStoreAPIView):
             )
 
         return _build_image_response(note)
+
+    def put(self, request, booking_id: int, note_id: int):
+        if request.user.role == User.Role.ADMIN:
+            return _no_store(
+                api_response(
+                    status_text="error",
+                    message="Administrators cannot replace member handwritten notes.",
+                    data={"error_code": "ADMIN_READ_ONLY"},
+                    status_code=status.HTTP_403_FORBIDDEN,
+                )
+            )
+
+        allowed_fields = {"image", "expected_revision"}
+        disallowed = sorted(set(request.data.keys()) - allowed_fields)
+        if disallowed:
+            return _no_store(
+                api_response(
+                    status_text="error",
+                    message="Validation failed.",
+                    data={field: ["This field cannot be set directly."] for field in disallowed},
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                )
+            )
+
+        expected_revision = None
+        raw_rev = request.data.get("expected_revision")
+        if raw_rev is not None and str(raw_rev).strip() != "":
+            try:
+                expected_revision = int(raw_rev)
+            except (TypeError, ValueError):
+                return _no_store(
+                    api_response(
+                        status_text="error",
+                        message="Validation failed.",
+                        data={"expected_revision": ["Must be a positive integer."]},
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                    )
+                )
+            if expected_revision < 1:
+                return _no_store(
+                    api_response(
+                        status_text="error",
+                        message="Validation failed.",
+                        data={"expected_revision": ["Must be a positive integer."]},
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                    )
+                )
+
+        uploaded = request.FILES.get("image")
+        try:
+            normalized = validate_and_normalize_image(uploaded)
+        except HandwrittenImageError as exc:
+            return _no_store(
+                api_response(
+                    status_text="error",
+                    message=exc.message,
+                    data={"error_code": exc.code},
+                    status_code=exc.http_status,
+                )
+            )
+
+        with transaction.atomic():
+            booking = (
+                Booking.objects.select_for_update()
+                .select_related("team")
+                .filter(pk=booking_id)
+                .first()
+            )
+            if booking is None:
+                return _no_store(
+                    api_response(
+                        status_text="error",
+                        message="Booking not found.",
+                        data={},
+                        status_code=status.HTTP_404_NOT_FOUND,
+                    )
+                )
+
+            if not _is_authorized_for_booking(request.user, booking):
+                return _no_store(
+                    api_response(
+                        status_text="error",
+                        message="You do not have permission to replace notes for this booking.",
+                        data={},
+                        status_code=status.HTTP_403_FORBIDDEN,
+                    )
+                )
+
+            now_utc = timezone.now()
+            eligibility = evaluate_note_edit_eligibility(booking, now=now_utc)
+            if not eligibility["can_edit"]:
+                return _no_store(
+                    api_response(
+                        status_text="error",
+                        message=eligibility["blocked_reason"]
+                        or "Handwritten note replacement is not available.",
+                        data={"eligibility": eligibility},
+                        status_code=status.HTTP_409_CONFLICT,
+                    )
+                )
+
+            note = (
+                HandwrittenMeetingNote.objects.select_for_update()
+                .filter(pk=note_id, booking_id=booking.id, author_id=request.user.id)
+                .first()
+            )
+            if note is None:
+                return _no_store(
+                    api_response(
+                        status_text="error",
+                        message="Handwritten note not found.",
+                        data={},
+                        status_code=status.HTTP_404_NOT_FOUND,
+                    )
+                )
+
+            if (
+                note.ocr_status == HandwrittenMeetingNote.OcrStatus.PROCESSING
+                and note.ocr_lease_expires_at is not None
+                and note.ocr_lease_expires_at > now_utc
+            ):
+                return _no_store(
+                    api_response(
+                        status_text="error",
+                        message=(
+                            "Cannot replace this handwritten note while OCR extraction "
+                            "is in progress."
+                        ),
+                        data={"error_code": "OCR_IN_PROGRESS"},
+                        status_code=status.HTTP_409_CONFLICT,
+                    )
+                )
+
+            if expected_revision is not None and expected_revision != note.revision:
+                return _no_store(
+                    api_response(
+                        status_text="error",
+                        message=(
+                            "This handwritten note was updated in another session. "
+                            "Please refresh before replacing the photo."
+                        ),
+                        data={"current_revision": note.revision},
+                        status_code=status.HTTP_409_CONFLICT,
+                    )
+                )
+
+            # Replace image and strictly reset OCR + human review state
+            note.image_data = normalized.data
+            note.content_type = normalized.content_type
+            note.original_filename = normalized.safe_filename
+            note.size_bytes = normalized.size_bytes
+            note.width = normalized.width
+            note.height = normalized.height
+            note.ocr_draft_text = ""
+            note.ocr_status = HandwrittenMeetingNote.OcrStatus.NOT_REQUESTED
+            note.ocr_attempt_id = None
+            note.ocr_attempt_started_at = None
+            note.ocr_attempt_completed_at = None
+            note.ocr_lease_expires_at = None
+            note.ocr_provider = ""
+            note.ocr_model_name = ""
+            note.ocr_prompt_version = ""
+            note.ocr_usage_metadata = {}
+            note.ocr_last_error_code = ""
+            note.ocr_last_error_message = ""
+            note.reviewed_text = ""
+            note.review_status = HandwrittenMeetingNote.ReviewStatus.UNVERIFIED
+            note.confirmed_at = None
+            note.revision += 1
+            note.save(
+                update_fields=[
+                    "image_data",
+                    "content_type",
+                    "original_filename",
+                    "size_bytes",
+                    "width",
+                    "height",
+                    "ocr_draft_text",
+                    "ocr_status",
+                    "ocr_attempt_id",
+                    "ocr_attempt_started_at",
+                    "ocr_attempt_completed_at",
+                    "ocr_lease_expires_at",
+                    "ocr_provider",
+                    "ocr_model_name",
+                    "ocr_prompt_version",
+                    "ocr_usage_metadata",
+                    "ocr_last_error_code",
+                    "ocr_last_error_message",
+                    "reviewed_text",
+                    "review_status",
+                    "confirmed_at",
+                    "revision",
+                    "updated_at",
+                ]
+            )
+
+        return _no_store(
+            api_response(
+                status_text="success",
+                message=(
+                    "Handwritten meeting note photo replaced. "
+                    "Previous OCR draft and review status were reset to UNVERIFIED."
+                ),
+                data={
+                    "booking_id": booking.id,
+                    "note": _serialize_metadata(note),
+                    "eligibility": eligibility,
+                },
+                status_code=status.HTTP_200_OK,
+            )
+        )
 
 
 class MemberHandwrittenNoteReviewView(_NoStoreAPIView):
