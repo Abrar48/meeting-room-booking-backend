@@ -186,9 +186,7 @@ class MeetingRescheduleRequest(models.Model):
         ]
 
     def __str__(self):
-        return (
-            f"Reschedule #{self.id} for Booking #{self.booking_id} ({self.status})"
-        )
+        return f"Reschedule #{self.id} for Booking #{self.booking_id} ({self.status})"
 
 
 class BookingAuditLog(models.Model):
@@ -372,10 +370,7 @@ class Notification(models.Model):
         ]
 
     def __str__(self):
-        return (
-            f"Notification #{self.id} -> {self.recipient_id} "
-            f"({self.notification_type})"
-        )
+        return f"Notification #{self.id} -> {self.recipient_id} ({self.notification_type})"
 
 
 def default_reminder_lead_minutes() -> list[int]:
@@ -426,8 +421,7 @@ class EmailReminderSettings(models.Model):
 
     def __str__(self):
         return (
-            f"EmailReminderSettings (enabled={self.reminders_enabled}, "
-            f"leads={self.lead_minutes})"
+            f"EmailReminderSettings (enabled={self.reminders_enabled}, leads={self.lead_minutes})"
         )
 
 
@@ -707,4 +701,81 @@ class HandwrittenMeetingNote(models.Model):
         return (
             f"HandwrittenMeetingNote #{self.id} "
             f"(booking={self.booking_id}, author={self.author_id}, page={self.page_number})"
+        )
+
+
+class MeetingAudioTranscript(models.Model):
+    """Whisper audio transcription record (raw audio bytes are NEVER stored in PostgreSQL)."""
+
+    class RecordingSource(models.TextChoices):
+        TAB_AND_MIC = "TAB_AND_MIC", "Tab and Microphone"
+        MICROPHONE = "MICROPHONE", "Microphone"
+        UPLOAD = "UPLOAD", "Audio Upload"
+
+    class TranscriptionStatus(models.TextChoices):
+        NOT_REQUESTED = "NOT_REQUESTED", "Not Requested"
+        PROCESSING = "PROCESSING", "Processing"
+        SUCCEEDED = "SUCCEEDED", "Succeeded"
+        FAILED = "FAILED", "Failed"
+
+    class ReviewStatus(models.TextChoices):
+        UNVERIFIED = "UNVERIFIED", "Unverified"
+        CONFIRMED = "CONFIRMED", "Confirmed"
+
+    booking = models.ForeignKey(
+        Booking,
+        on_delete=models.CASCADE,
+        related_name="audio_transcripts",
+    )
+    author = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="audio_transcripts",
+    )
+    title = models.CharField(max_length=120, blank=True, default="")
+    original_filename = models.CharField(max_length=255, blank=True, default="")
+    content_type = models.CharField(max_length=100, blank=True, default="")
+    size_bytes = models.PositiveIntegerField(default=0)
+    duration_seconds = models.PositiveIntegerField(null=True, blank=True)
+    recording_source = models.CharField(
+        max_length=20,
+        choices=RecordingSource.choices,
+        default=RecordingSource.UPLOAD,
+    )
+    transcription_status = models.CharField(
+        max_length=20,
+        choices=TranscriptionStatus.choices,
+        default=TranscriptionStatus.NOT_REQUESTED,
+        db_index=True,
+    )
+    provider = models.CharField(max_length=40, blank=True, default="")
+    model_name = models.CharField(max_length=80, blank=True, default="")
+    raw_transcript_text = models.TextField(blank=True, default="")
+    reviewed_text = models.TextField(blank=True, default="")
+    review_status = models.CharField(
+        max_length=20,
+        choices=ReviewStatus.choices,
+        default=ReviewStatus.UNVERIFIED,
+        db_index=True,
+    )
+    confirmed_at = models.DateTimeField(null=True, blank=True)
+    revision = models.PositiveIntegerField(default=1)
+    last_error_code = models.CharField(max_length=64, blank=True, default="")
+    last_error_message = models.CharField(max_length=255, blank=True, default="")
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = "meeting_audio_transcripts"
+        ordering = ["created_at", "id"]
+        indexes = [
+            models.Index(fields=["booking", "author", "created_at"]),
+            models.Index(fields=["booking", "review_status"]),
+        ]
+
+    def __str__(self):
+        return (
+            f"MeetingAudioTranscript #{self.id} "
+            f"(booking={self.booking_id}, author={self.author_id}, "
+            f"status={self.transcription_status})"
         )

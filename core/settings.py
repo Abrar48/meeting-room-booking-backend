@@ -347,4 +347,20 @@ MEETING_OCR_REQUEST_DEADLINE_SECONDS = int(
 MEETING_OCR_LEASE_SECONDS = int(os.getenv('MEETING_OCR_LEASE_SECONDS', '90') or '90')
 MEETING_OCR_MAX_RETRIES = int(os.getenv('MEETING_OCR_MAX_RETRIES', '1') or '1')
 
+# Audio Meeting Transcription configuration (Groq Whisper; NO raw audio stored in DB)
+MEETING_AUDIO_ENABLED = os.getenv('MEETING_AUDIO_ENABLED', 'False').strip().lower() == 'true'
+MEETING_AUDIO_PROVIDER = (os.getenv('MEETING_AUDIO_PROVIDER', 'groq') or 'groq').strip()
+MEETING_AUDIO_MODEL = (
+    os.getenv('MEETING_AUDIO_MODEL', 'whisper-large-v3-turbo') or 'whisper-large-v3-turbo'
+).strip()
+MEETING_AUDIO_MAX_UPLOAD_BYTES = int(
+    os.getenv('MEETING_AUDIO_MAX_UPLOAD_BYTES', str(25 * 1024 * 1024)) or str(25 * 1024 * 1024)
+)
+MEETING_AUDIO_MAX_PER_BOOKING_PER_MEMBER = int(
+    os.getenv('MEETING_AUDIO_MAX_PER_BOOKING_PER_MEMBER', '3') or '3'
+)
+MEETING_AUDIO_TIMEOUT_SECONDS = int(
+    os.getenv('MEETING_AUDIO_TIMEOUT_SECONDS', '90') or '90'
+)
+
 

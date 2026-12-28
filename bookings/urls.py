@@ -1,5 +1,11 @@
 from django.urls import path
 
+from bookings.audio_views import (
+    MemberAudioTranscriptDetailView,
+    MemberAudioTranscriptListView,
+    MemberAudioTranscriptReviewView,
+    MemberAudioTranscriptTranscribeView,
+)
 from bookings.handwritten_views import (
     MemberHandwrittenNoteDetailView,
     MemberHandwrittenNoteImageView,
@@ -196,5 +202,45 @@ urlpatterns = [
         "<int:booking_id>/handwritten-notes/<int:note_id>/ocr",
         MemberHandwrittenNoteOcrView.as_view(),
         name="booking-handwritten-note-ocr-no-slash",
+    ),
+    path(
+        "<int:booking_id>/audio-transcripts/",
+        MemberAudioTranscriptListView.as_view(),
+        name="booking-audio-transcripts",
+    ),
+    path(
+        "<int:booking_id>/audio-transcripts",
+        MemberAudioTranscriptListView.as_view(),
+        name="booking-audio-transcripts-no-slash",
+    ),
+    path(
+        "<int:booking_id>/audio-transcripts/transcribe/",
+        MemberAudioTranscriptTranscribeView.as_view(),
+        name="booking-audio-transcript-transcribe",
+    ),
+    path(
+        "<int:booking_id>/audio-transcripts/transcribe",
+        MemberAudioTranscriptTranscribeView.as_view(),
+        name="booking-audio-transcript-transcribe-no-slash",
+    ),
+    path(
+        "<int:booking_id>/audio-transcripts/<int:transcript_id>/review/",
+        MemberAudioTranscriptReviewView.as_view(),
+        name="booking-audio-transcript-review",
+    ),
+    path(
+        "<int:booking_id>/audio-transcripts/<int:transcript_id>/review",
+        MemberAudioTranscriptReviewView.as_view(),
+        name="booking-audio-transcript-review-no-slash",
+    ),
+    path(
+        "<int:booking_id>/audio-transcripts/<int:transcript_id>/",
+        MemberAudioTranscriptDetailView.as_view(),
+        name="booking-audio-transcript-detail",
+    ),
+    path(
+        "<int:booking_id>/audio-transcripts/<int:transcript_id>",
+        MemberAudioTranscriptDetailView.as_view(),
+        name="booking-audio-transcript-detail-no-slash",
     ),
 ]

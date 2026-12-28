@@ -13,6 +13,7 @@ from bookings.analytics_views import (
     AdminAnalyticsView,
     AdminReportingPolicyView,
 )
+from bookings.audio_views import AdminAudioTranscriptListView
 from bookings.audit_views import AdminAuditLogListView
 from bookings.email_views import (
     AdminEmailDeliveryStatusView,
@@ -372,5 +373,15 @@ urlpatterns = [
         "bookings/<int:booking_id>/handwritten-notes/<int:note_id>/image",
         AdminHandwrittenNoteImageView.as_view(),
         name="admin-booking-handwritten-note-image-no-slash",
+    ),
+    path(
+        "bookings/<int:booking_id>/audio-transcripts/",
+        AdminAudioTranscriptListView.as_view(),
+        name="admin-booking-audio-transcripts",
+    ),
+    path(
+        "bookings/<int:booking_id>/audio-transcripts",
+        AdminAudioTranscriptListView.as_view(),
+        name="admin-booking-audio-transcripts-no-slash",
     ),
 ]
