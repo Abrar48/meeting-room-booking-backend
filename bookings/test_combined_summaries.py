@@ -9,7 +9,13 @@ from rest_framework import status
 from rest_framework.test import APIClient, APITestCase
 
 from accounts.models import Team
-from bookings.models import Booking, HandwrittenMeetingNote, MeetingNote, MeetingSummary
+from bookings.models import (
+    Booking,
+    HandwrittenMeetingNote,
+    MeetingAudioTranscript,
+    MeetingNote,
+    MeetingSummary,
+)
 from bookings.summary_services import (
     PROMPT_VERSION,
     SummaryError,
@@ -376,8 +382,129 @@ class CombinedSummaryGenerationTests(APITestCase):
             review_status=HandwrittenMeetingNote.ReviewStatus.CONFIRMED,
             confirmed_at=timezone.now(),
         )
-        with self.assertNumQueries(2):
+        with self.assertNumQueries(3):
             src = collect_source_notes(booking)
         self.assertEqual(src["count"], 1)
         # Ensure image bytes are not referenced anywhere in serialized manifest or combined_text
         self.assertNotIn("image_data", json.dumps(src["manifest"]))
+
+    @override_settings(**ENABLED_AI_SETTINGS)
+    def test_only_confirmed_audio_transcript_generates_summary(self):
+        booking = self._make_closed_booking()
+        MeetingAudioTranscript.objects.create(
+            booking=booking,
+            author=self.member,
+            title="Online Part 1",
+            original_filename="part1.webm",
+            content_type="audio/webm",
+            size_bytes=512,
+            recording_source=MeetingAudioTranscript.RecordingSource.TAB_AND_MIC,
+            transcription_status=MeetingAudioTranscript.TranscriptionStatus.SUCCEEDED,
+            raw_transcript_text="RAW_WHISPER_DRAFT_MUST_NOT_LEAK",
+            reviewed_text="Confirmed speech note: launch postponed to next week.",
+            review_status=MeetingAudioTranscript.ReviewStatus.CONFIRMED,
+            confirmed_at=timezone.now(),
+            revision=2,
+        )
+
+        captured = {}
+
+        def fake_groq(*, system_prompt, user_prompt, config):
+            captured["user_prompt"] = user_prompt
+            return _fake_summary_payload(overview_en="Audio-only combined summary.")
+
+        with patch("bookings.summary_services.call_groq_chat", side_effect=fake_groq):
+            res = self.client.post(self._gen_url(booking.id))
+
+        self.assertEqual(res.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(res.data["data"]["metadata"]["source_note_count"], 1)
+        self.assertEqual(res.data["data"]["metadata"]["source_manifest"][0]["source_type"], "audio")
+        self.assertIn("Source 1 (audio transcript)", captured["user_prompt"])
+        self.assertIn("launch postponed to next week", captured["user_prompt"])
+        self.assertNotIn("RAW_WHISPER_DRAFT_MUST_NOT_LEAK", captured["user_prompt"])
+
+    @override_settings(**ENABLED_AI_SETTINGS)
+    def test_unverified_audio_transcript_strictly_excluded(self):
+        booking = self._make_closed_booking()
+        MeetingAudioTranscript.objects.create(
+            booking=booking,
+            author=self.member,
+            original_filename="unverified.webm",
+            content_type="audio/webm",
+            size_bytes=256,
+            transcription_status=MeetingAudioTranscript.TranscriptionStatus.SUCCEEDED,
+            raw_transcript_text="UNVERIFIED_RAW_AUDIO_TEXT",
+            reviewed_text="UNVERIFIED_EDITED_AUDIO_TEXT",
+            review_status=MeetingAudioTranscript.ReviewStatus.UNVERIFIED,
+            revision=1,
+        )
+        src = collect_source_notes(booking)
+        self.assertEqual(src["count"], 0)
+        self.assertEqual(src["confirmed_audio_count"], 0)
+        self.assertNotIn("UNVERIFIED_RAW_AUDIO_TEXT", src["combined_text"])
+        self.assertNotIn("UNVERIFIED_EDITED_AUDIO_TEXT", src["combined_text"])
+
+        with patch("bookings.summary_services.call_groq_chat") as mock_call:
+            res = self.client.post(self._gen_url(booking.id))
+        self.assertEqual(res.status_code, status.HTTP_409_CONFLICT)
+        self.assertEqual(res.data["data"]["error_code"], "NO_NON_EMPTY_NOTES")
+        self.assertEqual(mock_call.call_count, 0)
+
+    @override_settings(**ENABLED_AI_SETTINGS)
+    def test_typed_plus_handwritten_plus_confirmed_audio_and_staleness(self):
+        booking = self._make_closed_booking()
+        MeetingNote.objects.create(
+            booking=booking,
+            author=self.member,
+            content="Typed note: Q1 budget review.",
+            revision=1,
+        )
+        self._create_hw(
+            booking,
+            page_number=1,
+            reviewed_text="Confirmed handwritten: hire 2 engineers.",
+            review_status=HandwrittenMeetingNote.ReviewStatus.CONFIRMED,
+            confirmed_at=timezone.now(),
+            revision=2,
+        )
+        aud = MeetingAudioTranscript.objects.create(
+            booking=booking,
+            author=self.member,
+            original_filename="meet.webm",
+            content_type="audio/webm",
+            size_bytes=1024,
+            recording_source=MeetingAudioTranscript.RecordingSource.TAB_AND_MIC,
+            transcription_status=MeetingAudioTranscript.TranscriptionStatus.SUCCEEDED,
+            raw_transcript_text="RAW_AUDIO_IGNORED",
+            reviewed_text="Confirmed audio: deploy staging on Monday.",
+            review_status=MeetingAudioTranscript.ReviewStatus.CONFIRMED,
+            confirmed_at=timezone.now(),
+            revision=2,
+        )
+
+        src = collect_source_notes(booking)
+        self.assertEqual(src["count"], 3)
+        self.assertEqual(src["typed_count"], 1)
+        self.assertEqual(src["confirmed_handwritten_count"], 1)
+        self.assertEqual(src["confirmed_audio_count"], 1)
+        self.assertIn("Source 1 (typed)", src["combined_text"])
+        self.assertIn("Source 2 (handwritten)", src["combined_text"])
+        self.assertIn("Source 3 (audio transcript)", src["combined_text"])
+        self.assertNotIn("RAW_AUDIO_IGNORED", src["combined_text"])
+
+        with patch(
+            "bookings.summary_services.call_groq_chat",
+            return_value=_fake_summary_payload(),
+        ):
+            r_gen = self.client.post(self._gen_url(booking.id))
+        self.assertEqual(r_gen.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(r_gen.data["data"]["metadata"]["source_note_count"], 3)
+
+        # Updating only raw_transcript_text must NOT mark stale
+        aud.raw_transcript_text = "Different raw whisper output"
+        aud.save(update_fields=["raw_transcript_text"])
+        self.assertFalse(self.client.get(self._get_url(booking.id)).data["data"]["is_stale"])
+
+        # Deleting the confirmed audio transcript DOES mark summary stale
+        aud.delete()
+        self.assertTrue(self.client.get(self._get_url(booking.id)).data["data"]["is_stale"])
