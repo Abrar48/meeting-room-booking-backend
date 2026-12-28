@@ -191,3 +191,46 @@ class TransactionalEmailNotificationTests(APITestCase):
             )
         self.assertEqual(res.status_code, status.HTTP_200_OK)
         self.assertTrue(any("pending_api@company.test" in m.to for m in mail.outbox))
+
+    def test_smtp_mailer_options_define_host_and_connect_cleanly(self):
+        import importlib
+        import os
+
+        from django.core.mail import get_connection
+
+        import core.settings as app_settings
+
+        # Reload with blank EMAIL_HOST to confirm fallback to smtp.gmail.com
+        with patch.dict(os.environ, {"EMAIL_HOST": "", "EMAIL_PORT": "587"}, clear=False):
+            importlib.reload(app_settings)
+            opts = app_settings.MAILERS["default"]["OPTIONS"]
+            self.assertEqual(opts["host"], "smtp.gmail.com")
+            for key in ("host", "port", "username", "password", "use_tls", "use_ssl", "timeout"):
+                self.assertIn(key, opts)
+
+        # Reload with explicit EMAIL_HOST
+        with patch.dict(os.environ, {"EMAIL_HOST": "smtp.resend.com"}, clear=False):
+            importlib.reload(app_settings)
+            self.assertEqual(app_settings.MAILERS["default"]["OPTIONS"]["host"], "smtp.resend.com")
+
+        # Confirm Django 6.1 get_connection() succeeds with OPTIONS
+        with override_settings(
+            MAILERS={
+                "default": {
+                    "BACKEND": "django.core.mail.backends.smtp.EmailBackend",
+                    "OPTIONS": {
+                        "host": "smtp.gmail.com",
+                        "port": 587,
+                        "username": "sender@gmail.com",
+                        "password": "app-password",
+                        "use_tls": True,
+                        "use_ssl": False,
+                        "timeout": 10,
+                    },
+                }
+            }
+        ):
+            conn = get_connection(fail_silently=False)
+            self.assertEqual(conn.host, "smtp.gmail.com")
+            self.assertEqual(conn.port, 587)
+            self.assertEqual(conn.timeout, 10)

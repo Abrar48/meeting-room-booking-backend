@@ -279,15 +279,21 @@ EMAIL_ALLOWED_RECIPIENTS = [
 EMAIL_TEST_RECIPIENT_OVERRIDE = os.getenv('EMAIL_TEST_RECIPIENT_OVERRIDE', '').strip()
 EMAIL_MIN_CREATED_AT = os.getenv('EMAIL_MIN_CREATED_AT', '').strip()
 
+_EMAIL_HOST = (os.getenv('EMAIL_HOST', '') or '').strip() or 'smtp.gmail.com'
+_ACTIVE_MAILER_BACKEND = (os.getenv('EMAIL_BACKEND') or DEFAULT_MAILER_BACKEND).strip()
+
 MAILERS = {
     'default': {
-        'BACKEND': os.getenv('EMAIL_BACKEND') or DEFAULT_MAILER_BACKEND,
-        'HOST': os.getenv('EMAIL_HOST', 'smtp.gmail.com'),
-        'PORT': int(os.getenv('EMAIL_PORT', '587') or '587'),
-        'USER': os.getenv('EMAIL_HOST_USER', ''),
-        'PASSWORD': os.getenv('EMAIL_HOST_PASSWORD', ''),
-        'USE_TLS': os.getenv('EMAIL_USE_TLS', 'True').lower() == 'true',
-        'USE_SSL': os.getenv('EMAIL_USE_SSL', 'False').lower() == 'true',
+        'BACKEND': _ACTIVE_MAILER_BACKEND,
+        'OPTIONS': {
+            'host': _EMAIL_HOST,
+            'port': int(os.getenv('EMAIL_PORT', '587') or '587'),
+            'username': os.getenv('EMAIL_HOST_USER', ''),
+            'password': os.getenv('EMAIL_HOST_PASSWORD', ''),
+            'use_tls': os.getenv('EMAIL_USE_TLS', 'True').lower() == 'true',
+            'use_ssl': os.getenv('EMAIL_USE_SSL', 'False').lower() == 'true',
+            'timeout': EMAIL_TIMEOUT_SECONDS,
+        },
     },
 }
 
