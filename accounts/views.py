@@ -27,6 +27,7 @@ from accounts.serializers import (
     UserProfileSerializer,
 )
 from bookings.notifications import notify_registration_submitted
+from core.email_services import schedule_email_after_commit, send_registration_pending_emails
 from core.responses import api_response
 
 
@@ -369,6 +370,7 @@ class PublicRegistrationView(APIView):
                     reason="Self-registration submitted.",
                 )
                 notify_registration_submitted(reg_req)
+                schedule_email_after_commit(send_registration_pending_emails, user)
         except IntegrityError:
             return api_response(
                 status_text="error",

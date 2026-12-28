@@ -21,6 +21,7 @@ from bookings.notifications import (
     notify_registration_approved,
     notify_registration_rejected,
 )
+from core.email_services import schedule_email_after_commit, send_account_status_email
 from core.responses import api_response
 
 
@@ -418,6 +419,7 @@ class AdminRegistrationApproveView(APIView):
                 reason=note,
             )
             notify_registration_approved(reg_req)
+            schedule_email_after_commit(send_account_status_email, reg_req.user, "APPROVED", note)
 
         reg_req.refresh_from_db()
         return api_response(
@@ -499,6 +501,7 @@ class AdminRegistrationRejectView(APIView):
                 reason=note,
             )
             notify_registration_rejected(reg_req)
+            schedule_email_after_commit(send_account_status_email, reg_req.user, "REJECTED", note)
 
         reg_req.refresh_from_db()
         return api_response(

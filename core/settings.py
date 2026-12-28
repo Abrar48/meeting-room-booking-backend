@@ -253,8 +253,19 @@ DEFAULT_MAILER_BACKEND = (
     else 'django.core.mail.backends.smtp.EmailBackend'
 )
 
-DEFAULT_FROM_EMAIL = os.getenv('DEFAULT_FROM_EMAIL', 'noreply@meetingroom.local')
+DEFAULT_FROM_EMAIL = (
+    os.getenv('DEFAULT_FROM_EMAIL', '').strip()
+    or os.getenv('EMAIL_HOST_USER', '').strip()
+    or 'noreply@meetingroom.local'
+)
 APP_BASE_URL = os.getenv('APP_BASE_URL', 'http://127.0.0.1:5173').rstrip('/')
+FRONTEND_APP_URL = (
+    os.getenv('FRONTEND_APP_URL', '').strip()
+    or os.getenv('APP_BASE_URL', '').strip()
+    or 'https://meeting-room-booking-9z6j.onrender.com'
+).rstrip('/')
+EMAIL_ENABLED = os.getenv('EMAIL_ENABLED', 'False').strip().lower() == 'true'
+ADMIN_NOTIFICATION_EMAIL = os.getenv('ADMIN_NOTIFICATION_EMAIL', '').strip()
 
 EMAIL_PROVIDER = os.getenv('EMAIL_PROVIDER', 'django').strip().lower()
 RESEND_API_KEY = os.getenv('RESEND_API_KEY', '').strip()
@@ -271,7 +282,7 @@ EMAIL_MIN_CREATED_AT = os.getenv('EMAIL_MIN_CREATED_AT', '').strip()
 MAILERS = {
     'default': {
         'BACKEND': os.getenv('EMAIL_BACKEND') or DEFAULT_MAILER_BACKEND,
-        'HOST': os.getenv('EMAIL_HOST', 'localhost'),
+        'HOST': os.getenv('EMAIL_HOST', 'smtp.gmail.com'),
         'PORT': int(os.getenv('EMAIL_PORT', '587') or '587'),
         'USER': os.getenv('EMAIL_HOST_USER', ''),
         'PASSWORD': os.getenv('EMAIL_HOST_PASSWORD', ''),

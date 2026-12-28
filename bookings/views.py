@@ -40,6 +40,11 @@ from bookings.services import (
     has_overlapping_booking,
     validate_booking_slot,
 )
+from core.email_services import (
+    schedule_email_after_commit,
+    send_booking_requested_email,
+    send_booking_status_email,
+)
 from core.responses import api_response
 
 
@@ -232,6 +237,7 @@ class BookingListCreateView(APIView):
                 notes=validated.get("notes", ""),
             )
             notify_booking_submitted(booking)
+            schedule_email_after_commit(send_booking_requested_email, booking)
 
         response_data = BookingDetailSerializer(booking).data
         return api_response(
@@ -609,6 +615,9 @@ class AdminApproveBookingView(APIView):
         )
 
         notify_booking_approved(booking)
+        schedule_email_after_commit(
+            send_booking_status_email, booking, "APPROVED", decision_note
+        )
 
         response_data = AdminBookingListSerializer(booking).data
         return api_response(
@@ -709,6 +718,9 @@ class AdminRejectBookingView(APIView):
         )
 
         notify_booking_rejected(booking)
+        schedule_email_after_commit(
+            send_booking_status_email, booking, "REJECTED", decision_note
+        )
 
         response_data = AdminBookingListSerializer(booking).data
         return api_response(
@@ -800,6 +812,7 @@ class AdminCancelBookingView(APIView):
         )
 
         notify_admin_cancelled(booking, reason)
+        schedule_email_after_commit(send_booking_status_email, booking, "CANCELLED", reason)
 
         response_data = AdminBookingListSerializer(booking).data
 
@@ -851,6 +864,9 @@ class AdminRescheduleApproveBookingView(APIView):
                 status_code=exc.status_code,
             )
 
+        schedule_email_after_commit(
+            send_booking_status_email, booking, "RESCHEDULED", validated["reason"]
+        )
         return api_response(
             status_text="success",
             message="Booking rescheduled and approved successfully.",
