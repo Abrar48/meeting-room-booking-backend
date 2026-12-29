@@ -272,3 +272,44 @@ class TransactionalEmailNotificationTests(APITestCase):
         self.assertEqual(sent["subject"], "Booking Approved")
         self.assertEqual(sent["text"], "Your booking is approved.")
         self.assertEqual(sent["html"], "<p>Approved</p>")
+
+    @override_settings(
+        EMAIL_ENABLED=True,
+        BREVO_API_KEY="xkeysib_test_fake_key_456",
+        RESEND_API_KEY="re_should_not_be_used",
+        DEFAULT_FROM_EMAIL="gameuser48055@gmail.com",
+    )
+    def test_deliver_email_sync_prefers_brevo_http_api_when_key_set(self):
+        import json
+        from unittest.mock import MagicMock
+
+        from core.email_services import _deliver_email_sync
+
+        mock_resp = MagicMock()
+        mock_resp.status = 201
+        mock_resp.read.return_value = b'{"messageId":"<msg@brevo>"}'
+        mock_resp.__enter__.return_value = mock_resp
+        mock_resp.__exit__.return_value = False
+
+        with patch("core.email_services.urllib.request.urlopen", return_value=mock_resp) as m_open:
+            _deliver_email_sync(
+                subject="Booking Approved",
+                plain_body="Your booking is approved.",
+                recipients=["member@company.test"],
+                html_body="<p>Approved</p>",
+            )
+
+        self.assertEqual(m_open.call_count, 1)
+        req = m_open.call_args[0][0]
+        self.assertEqual(req.full_url, "https://api.brevo.com/v3/smtp/email")
+        self.assertEqual(req.get_method(), "POST")
+        self.assertEqual(req.get_header("Api-key"), "xkeysib_test_fake_key_456")
+        sent = json.loads(req.data.decode("utf-8"))
+        self.assertEqual(
+            sent["sender"],
+            {"name": "Meeting Room Booking", "email": "gameuser48055@gmail.com"},
+        )
+        self.assertEqual(sent["to"], [{"email": "member@company.test"}])
+        self.assertEqual(sent["subject"], "Booking Approved")
+        self.assertEqual(sent["textContent"], "Your booking is approved.")
+        self.assertEqual(sent["htmlContent"], "<p>Approved</p>")

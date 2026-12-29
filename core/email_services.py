@@ -5,10 +5,12 @@ from __future__ import annotations
 import html
 import json
 import logging
+import os
 import threading
 import urllib.error
 import urllib.request
 from datetime import datetime
+from email.utils import parseaddr
 from typing import Callable, Iterable
 from zoneinfo import ZoneInfo
 
@@ -126,6 +128,69 @@ def _build_html_email(
     )
 
 
+def _send_via_brevo_http(
+    *,
+    api_key: str,
+    from_email: str,
+    recipients: list[str],
+    subject: str,
+    plain_body: str,
+    html_body: str | None = None,
+    timeout: int = 10,
+) -> None:
+    api_url = (
+        getattr(settings, "BREVO_API_URL", "")
+        or os.environ.get("BREVO_API_URL", "")
+        or "https://api.brevo.com/v3/smtp/email"
+    ).strip()
+    sender_name, sender_addr = parseaddr(from_email)
+    payload: dict[str, object] = {
+        "sender": {
+            "name": sender_name or "Meeting Room Booking",
+            "email": sender_addr or from_email,
+        },
+        "to": [{"email": addr} for addr in recipients],
+        "subject": subject,
+        "textContent": plain_body,
+    }
+    if html_body:
+        payload["htmlContent"] = html_body
+
+    req = urllib.request.Request(
+        api_url,
+        data=json.dumps(payload).encode("utf-8"),
+        method="POST",
+        headers={
+            "api-key": api_key,
+            "content-type": "application/json",
+            "accept": "application/json",
+            "User-Agent": "MeetingRoomBookingSystem/1.0",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            if resp.status < 200 or resp.status >= 300:
+                body = resp.read().decode("utf-8", errors="replace")[:500]
+                logger.error(
+                    "Brevo API returned non-2xx status=%s body=%s (subject=%r).",
+                    resp.status,
+                    body,
+                    subject,
+                )
+    except urllib.error.HTTPError as exc:
+        err_body = ""
+        try:
+            err_body = exc.read().decode("utf-8", errors="replace")[:500]
+        except Exception:
+            err_body = ""
+        logger.error(
+            "Brevo API HTTPError status=%s body=%s (subject=%r).",
+            exc.code,
+            err_body,
+            subject,
+        )
+
+
 def _send_via_resend_http(
     *,
     api_key: str,
@@ -198,6 +263,21 @@ def _deliver_email_sync(
             or "noreply@meetingroom.local"
         )
         timeout = int(getattr(settings, "EMAIL_TIMEOUT_SECONDS", 10) or 10)
+        brevo_api_key = (
+            getattr(settings, "BREVO_API_KEY", "") or os.environ.get("BREVO_API_KEY", "")
+        ).strip()
+        if brevo_api_key:
+            _send_via_brevo_http(
+                api_key=brevo_api_key,
+                from_email=from_email,
+                recipients=recipients,
+                subject=subject,
+                plain_body=plain_body,
+                html_body=html_body,
+                timeout=timeout,
+            )
+            return
+
         resend_api_key = (getattr(settings, "RESEND_API_KEY", "") or "").strip()
         if resend_api_key:
             _send_via_resend_http(
