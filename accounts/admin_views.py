@@ -510,3 +510,63 @@ class AdminRegistrationRejectView(APIView):
             data={"request": AdminRegistrationRequestSerializer(reg_req).data},
             status_code=status.HTTP_200_OK,
         )
+
+
+class AdminUserDeleteView(APIView):
+    """DELETE /api/admin/users/<int:user_id>/ — permanently delete a user account.
+
+    Preserves all historical bookings, audit logs, extension/reschedule requests,
+    meeting notes, handwritten notes, and audio transcripts via SET_NULL FKs.
+    """
+
+    permission_classes = [requireAdmin]
+
+    def delete(self, request, user_id: int):
+        with transaction.atomic():
+            target_user = User.objects.select_for_update().filter(pk=user_id).first()
+            if target_user is None:
+                return api_response(
+                    status_text="error",
+                    message="User not found.",
+                    data={},
+                    status_code=status.HTTP_404_NOT_FOUND,
+                )
+
+            if target_user.id == request.user.id:
+                return api_response(
+                    status_text="error",
+                    message="You cannot delete your own account.",
+                    data={"error_code": "CANNOT_DELETE_SELF"},
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                )
+
+            if target_user.role == User.Role.ADMIN and target_user.is_active:
+                active_admins = (
+                    User.objects.select_for_update()
+                    .filter(role=User.Role.ADMIN, is_active=True)
+                    .count()
+                )
+                if active_admins <= 1:
+                    return api_response(
+                        status_text="error",
+                        message="Cannot delete the last remaining active administrator.",
+                        data={"error_code": "LAST_ACTIVE_ADMIN"},
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                    )
+
+            deleted_id = target_user.id
+            deleted_username = target_user.username
+            target_user.delete()
+
+        return api_response(
+            status_text="success",
+            message=(
+                f"User '{deleted_username}' deleted permanently. "
+                "Historical bookings and audit logs were preserved."
+            ),
+            data={
+                "deleted_user_id": deleted_id,
+                "deleted_username": deleted_username,
+            },
+            status_code=status.HTTP_200_OK,
+        )

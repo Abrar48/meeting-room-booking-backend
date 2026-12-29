@@ -60,12 +60,20 @@ def _serialize_metadata(note: HandwrittenMeetingNote, *, include_author: bool = 
         "updated_at": note.updated_at.isoformat(),
     }
     if include_author:
-        data["author"] = {
-            "id": note.author.id,
-            "username": note.author.username,
-            "first_name": note.author.first_name,
-            "last_name": note.author.last_name,
-        }
+        if note.author is None:
+            data["author"] = {
+                "id": None,
+                "username": "Deleted User",
+                "first_name": "Deleted",
+                "last_name": "User",
+            }
+        else:
+            data["author"] = {
+                "id": note.author.id,
+                "username": note.author.username,
+                "first_name": note.author.first_name,
+                "last_name": note.author.last_name,
+            }
     return data
 
 

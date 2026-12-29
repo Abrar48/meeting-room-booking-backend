@@ -44,7 +44,10 @@ def _parse_bounded_int(
 class MemberMeetingNoteSerializer(serializers.ModelSerializer):
     booking_id = serializers.IntegerField(read_only=True)
     author_id = serializers.IntegerField(read_only=True)
-    author_username = serializers.CharField(source="author.username", read_only=True)
+    author_username = serializers.SerializerMethodField()
+
+    def get_author_username(self, obj: MeetingNote) -> str:
+        return obj.author.username if obj.author else "Deleted User"
 
     class Meta:
         model = MeetingNote
@@ -79,6 +82,13 @@ class AdminMeetingNoteSerializer(serializers.ModelSerializer):
         read_only_fields = fields
 
     def get_author(self, obj: MeetingNote) -> dict:
+        if obj.author is None:
+            return {
+                "id": None,
+                "username": "Deleted User",
+                "first_name": "Deleted",
+                "last_name": "User",
+            }
         return {
             "id": obj.author.id,
             "username": obj.author.username,

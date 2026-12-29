@@ -6,6 +6,7 @@ from accounts.admin_views import (
     AdminRegistrationRequestDetailView,
     AdminRegistrationRequestListView,
     AdminTeamCreateView,
+    AdminUserDeleteView,
     AdminUserManagementView,
 )
 from bookings.analytics_views import (
@@ -73,6 +74,16 @@ urlpatterns = [
         "users",
         AdminUserManagementView.as_view(),
         name="admin-user-management-no-slash",
+    ),
+    path(
+        "users/<int:user_id>/",
+        AdminUserDeleteView.as_view(),
+        name="admin-user-delete",
+    ),
+    path(
+        "users/<int:user_id>",
+        AdminUserDeleteView.as_view(),
+        name="admin-user-delete-no-slash",
     ),
     path(
         "bookings/",

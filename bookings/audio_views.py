@@ -49,12 +49,20 @@ def _serialize_transcript(
         "updated_at": item.updated_at.isoformat(),
     }
     if include_author:
-        data["author"] = {
-            "id": item.author.id,
-            "username": item.author.username,
-            "first_name": item.author.first_name,
-            "last_name": item.author.last_name,
-        }
+        if item.author is None:
+            data["author"] = {
+                "id": None,
+                "username": "Deleted User",
+                "first_name": "Deleted",
+                "last_name": "User",
+            }
+        else:
+            data["author"] = {
+                "id": item.author.id,
+                "username": item.author.username,
+                "first_name": item.author.first_name,
+                "last_name": item.author.last_name,
+            }
     return data
 
 

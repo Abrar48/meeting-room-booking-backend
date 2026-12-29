@@ -21,7 +21,9 @@ class Booking(models.Model):
     )
     requester = models.ForeignKey(
         settings.AUTH_USER_MODEL,
-        on_delete=models.CASCADE,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
         related_name="booking_requests",
     )
     purpose = models.CharField(max_length=255)
@@ -79,7 +81,9 @@ class MeetingExtensionRequest(models.Model):
     )
     requester = models.ForeignKey(
         settings.AUTH_USER_MODEL,
-        on_delete=models.CASCADE,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
         related_name="requested_extensions",
     )
     requested_minutes = models.PositiveIntegerField()
@@ -140,7 +144,9 @@ class MeetingRescheduleRequest(models.Model):
     )
     requester = models.ForeignKey(
         settings.AUTH_USER_MODEL,
-        on_delete=models.CASCADE,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
         related_name="requested_reschedules",
     )
     original_start_time = models.DateTimeField()
@@ -510,7 +516,9 @@ class MeetingNote(models.Model):
     )
     author = models.ForeignKey(
         settings.AUTH_USER_MODEL,
-        on_delete=models.PROTECT,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
         related_name="meeting_notes",
     )
     content = models.TextField(blank=True, default="")
@@ -638,7 +646,9 @@ class HandwrittenMeetingNote(models.Model):
     )
     author = models.ForeignKey(
         settings.AUTH_USER_MODEL,
-        on_delete=models.PROTECT,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
         related_name="handwritten_meeting_notes",
     )
     page_number = models.PositiveSmallIntegerField(default=1)
@@ -729,7 +739,9 @@ class MeetingAudioTranscript(models.Model):
     )
     author = models.ForeignKey(
         settings.AUTH_USER_MODEL,
-        on_delete=models.CASCADE,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
         related_name="audio_transcripts",
     )
     title = models.CharField(max_length=120, blank=True, default="")

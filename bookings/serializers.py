@@ -69,10 +69,13 @@ def _get_latest_reschedule(booking: Booking):
 
 
 class MeetingRescheduleRequestSerializer(serializers.ModelSerializer):
-    requested_by_id = serializers.IntegerField(source="requester.id", read_only=True)
-    requested_by_username = serializers.CharField(
-        source="requester.username", read_only=True
+    requested_by_id = serializers.IntegerField(
+        source="requester.id", read_only=True, allow_null=True
     )
+    requested_by_username = serializers.SerializerMethodField()
+
+    def get_requested_by_username(self, obj):
+        return obj.requester.username if obj.requester else "Deleted User"
     decided_by_id = serializers.IntegerField(
         source="decided_by.id", read_only=True, allow_null=True
     )
@@ -110,11 +113,12 @@ class MeetingExtensionSerializer(serializers.ModelSerializer):
     requested_by_id = serializers.IntegerField(
         source="requester.id",
         read_only=True,
+        allow_null=True,
     )
-    requested_by_username = serializers.CharField(
-        source="requester.username",
-        read_only=True,
-    )
+    requested_by_username = serializers.SerializerMethodField()
+
+    def get_requested_by_username(self, obj):
+        return obj.requester.username if obj.requester else "Deleted User"
     decided_by_id = serializers.IntegerField(
         source="decided_by.id",
         read_only=True,
@@ -247,11 +251,12 @@ class AdminScheduleBookingSerializer(PublicScheduleBookingSerializer):
     requester_id = serializers.IntegerField(
         source="requester.id",
         read_only=True,
+        allow_null=True,
     )
-    requester_username = serializers.CharField(
-        source="requester.username",
-        read_only=True,
-    )
+    requester_username = serializers.SerializerMethodField()
+
+    def get_requester_username(self, obj):
+        return obj.requester.username if obj.requester else "Deleted User"
 
     class Meta(PublicScheduleBookingSerializer.Meta):
         fields = PublicScheduleBookingSerializer.Meta.fields + (
@@ -292,11 +297,12 @@ class BookingDetailSerializer(LifecycleTrackingFieldsMixin, serializers.ModelSer
     requester_id = serializers.IntegerField(
         source="requester.id",
         read_only=True,
+        allow_null=True,
     )
-    requester_username = serializers.CharField(
-        source="requester.username",
-        read_only=True,
-    )
+    requester_username = serializers.SerializerMethodField()
+
+    def get_requester_username(self, obj):
+        return obj.requester.username if obj.requester else "Deleted User"
     lifecycle_state = serializers.SerializerMethodField()
     pending_extension = serializers.SerializerMethodField()
     latest_extension = serializers.SerializerMethodField()
@@ -447,6 +453,14 @@ class AdminBookingListSerializer(LifecycleTrackingFieldsMixin, serializers.Model
         ]
 
     def get_requester(self, obj):
+        if obj.requester is None:
+            return {
+                "id": None,
+                "username": "Deleted User",
+                "email": None,
+                "first_name": "Deleted",
+                "last_name": "User",
+            }
         return {
             "id": obj.requester.id,
             "username": obj.requester.username,
