@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import html
+import json
 import logging
 import threading
+import urllib.error
+import urllib.request
 from datetime import datetime
 from typing import Callable, Iterable
 from zoneinfo import ZoneInfo
@@ -123,6 +126,64 @@ def _build_html_email(
     )
 
 
+def _send_via_resend_http(
+    *,
+    api_key: str,
+    from_email: str,
+    recipients: list[str],
+    subject: str,
+    plain_body: str,
+    html_body: str | None = None,
+    timeout: int = 10,
+) -> None:
+    api_url = (
+        getattr(settings, "RESEND_API_URL", "https://api.resend.com/emails")
+        or "https://api.resend.com/emails"
+    ).strip()
+    payload: dict[str, object] = {
+        "from": from_email,
+        "to": recipients,
+        "subject": subject,
+        "text": plain_body,
+    }
+    if html_body:
+        payload["html"] = html_body
+
+    req = urllib.request.Request(
+        api_url,
+        data=json.dumps(payload).encode("utf-8"),
+        method="POST",
+        headers={
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+            "User-Agent": "MeetingRoomBookingSystem/1.0",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            if resp.status < 200 or resp.status >= 300:
+                body = resp.read().decode("utf-8", errors="replace")[:500]
+                logger.error(
+                    "Resend API returned non-2xx status=%s body=%s (subject=%r).",
+                    resp.status,
+                    body,
+                    subject,
+                )
+    except urllib.error.HTTPError as exc:
+        err_body = ""
+        try:
+            err_body = exc.read().decode("utf-8", errors="replace")[:500]
+        except Exception:
+            err_body = ""
+        logger.error(
+            "Resend API HTTPError status=%s body=%s (subject=%r).",
+            exc.code,
+            err_body,
+            subject,
+        )
+
+
 def _deliver_email_sync(
     *,
     subject: str,
@@ -137,6 +198,19 @@ def _deliver_email_sync(
             or "noreply@meetingroom.local"
         )
         timeout = int(getattr(settings, "EMAIL_TIMEOUT_SECONDS", 10) or 10)
+        resend_api_key = (getattr(settings, "RESEND_API_KEY", "") or "").strip()
+        if resend_api_key:
+            _send_via_resend_http(
+                api_key=resend_api_key,
+                from_email=from_email,
+                recipients=recipients,
+                subject=subject,
+                plain_body=plain_body,
+                html_body=html_body,
+                timeout=timeout,
+            )
+            return
+
         backend_override = getattr(settings, "EMAIL_BACKEND", None)
         connection = (
             get_connection(backend=backend_override, fail_silently=False)

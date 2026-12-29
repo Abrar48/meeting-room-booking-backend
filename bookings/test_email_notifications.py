@@ -234,3 +234,41 @@ class TransactionalEmailNotificationTests(APITestCase):
             self.assertEqual(conn.host, "smtp.gmail.com")
             self.assertEqual(conn.port, 587)
             self.assertEqual(conn.timeout, 10)
+
+    @override_settings(
+        EMAIL_ENABLED=True,
+        RESEND_API_KEY="re_test_fake_key_123",
+        RESEND_API_URL="https://api.resend.com/emails",
+        DEFAULT_FROM_EMAIL="Meeting Room <onboarding@resend.dev>",
+    )
+    def test_deliver_email_sync_uses_resend_http_api_when_key_set(self):
+        import json
+        from unittest.mock import MagicMock
+
+        from core.email_services import _deliver_email_sync
+
+        mock_resp = MagicMock()
+        mock_resp.status = 200
+        mock_resp.read.return_value = b'{"id":"email_123"}'
+        mock_resp.__enter__.return_value = mock_resp
+        mock_resp.__exit__.return_value = False
+
+        with patch("core.email_services.urllib.request.urlopen", return_value=mock_resp) as m_open:
+            _deliver_email_sync(
+                subject="Booking Approved",
+                plain_body="Your booking is approved.",
+                recipients=["member@company.test"],
+                html_body="<p>Approved</p>",
+            )
+
+        self.assertEqual(m_open.call_count, 1)
+        req = m_open.call_args[0][0]
+        self.assertEqual(req.full_url, "https://api.resend.com/emails")
+        self.assertEqual(req.get_method(), "POST")
+        self.assertEqual(req.get_header("Authorization"), "Bearer re_test_fake_key_123")
+        sent = json.loads(req.data.decode("utf-8"))
+        self.assertEqual(sent["from"], "Meeting Room <onboarding@resend.dev>")
+        self.assertEqual(sent["to"], ["member@company.test"])
+        self.assertEqual(sent["subject"], "Booking Approved")
+        self.assertEqual(sent["text"], "Your booking is approved.")
+        self.assertEqual(sent["html"], "<p>Approved</p>")
