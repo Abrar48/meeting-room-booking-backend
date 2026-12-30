@@ -224,12 +224,20 @@ def evaluate_start_eligibility(
             ),
         }
 
-    if actor is not None and actor.role != User.Role.ADMIN and booking.requester_id != actor.id:
+    if actor is not None and not (
+        actor.role == User.Role.ADMIN
+        or (
+            actor.role == User.Role.TEAM_MEMBER
+            and getattr(actor, "is_active", False)
+            and actor.team_id is not None
+            and actor.team_id == booking.team_id
+        )
+    ):
         return {
             "can_start": False,
             "is_early_start": is_early_start,
             "start_blocked_reason": (
-                "Only the original requester or an administrator can start this meeting."
+                "Only a member of this team or an administrator can start this meeting."
             ),
         }
 
@@ -540,6 +548,22 @@ def get_public_room_availability(*, now=None) -> dict:
     }
 
 
+def _require_start_actor(booking: Booking, user: User) -> None:
+    if user.role == User.Role.ADMIN:
+        return
+    if (
+        user.role == User.Role.TEAM_MEMBER
+        and user.is_active
+        and user.team_id is not None
+        and user.team_id == booking.team_id
+    ):
+        return
+    raise LifecycleRuleError(
+        "Only a member of this team or an administrator can start this meeting.",
+        status_code=status.HTTP_403_FORBIDDEN,
+    )
+
+
 def _require_lifecycle_actor(booking: Booking, user: User) -> None:
     if user.role == User.Role.ADMIN:
         return
@@ -758,7 +782,7 @@ def start_meeting(*, booking_id: int, actor: User, now=None) -> Booking:
             status_code=status.HTTP_404_NOT_FOUND,
         )
 
-    _require_lifecycle_actor(booking, actor)
+    _require_start_actor(booking, actor)
 
     if booking.status != Booking.Status.APPROVED:
         raise LifecycleRuleError(

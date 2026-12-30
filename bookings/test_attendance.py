@@ -251,3 +251,35 @@ class MeetingAttendanceTests(APITestCase):
         self.assertEqual(list_resp.status_code, status.HTTP_200_OK)
         usernames = [item["username"] for item in list_resp.data["data"]["attendances"]]
         self.assertIn("Deleted User", usernames)
+
+    def test_same_team_non_requester_can_start_meeting_and_other_team_is_blocked(self):
+        # Other team member blocked with 403 and updated message
+        self.client.force_authenticate(user=self.member_other_team)
+        blocked_resp = self.client.post(f"/api/bookings/{self.booking.id}/start/")
+        self.assertEqual(blocked_resp.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(
+            blocked_resp.data["message"],
+            "Only a member of this team or an administrator can start this meeting.",
+        )
+
+        # Same-team non-requester sees can_start=True in current-meeting
+        self.client.force_authenticate(user=self.member_peer)
+        current_resp = self.client.get("/api/bookings/current-meeting/")
+        self.assertEqual(current_resp.status_code, status.HTTP_200_OK)
+        self.assertTrue(current_resp.data["data"]["active_meeting"]["can_start"])
+
+        # Same-team non-requester starts meeting successfully
+        start_resp = self.client.post(f"/api/bookings/{self.booking.id}/start/")
+        self.assertEqual(start_resp.status_code, status.HTTP_200_OK)
+
+        # Peer (starter) is PRESENT, original requester is ABSENT
+        peer_att = MeetingAttendance.objects.get(
+            booking=self.booking, user=self.member_peer
+        )
+        starter_att = MeetingAttendance.objects.get(
+            booking=self.booking, user=self.member_starter
+        )
+        self.assertEqual(peer_att.status, MeetingAttendance.Status.PRESENT)
+        self.assertIsNotNone(peer_att.checked_in_at)
+        self.assertEqual(peer_att.marked_by_id, self.member_peer.id)
+        self.assertEqual(starter_att.status, MeetingAttendance.Status.ABSENT)
