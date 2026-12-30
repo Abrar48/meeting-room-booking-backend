@@ -33,6 +33,20 @@ class Booking(models.Model):
     original_end_time = models.DateTimeField(null=True, blank=True)
     actual_start_time = models.DateTimeField(null=True, blank=True)
     actual_finish_time = models.DateTimeField(null=True, blank=True)
+    started_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="started_bookings",
+    )
+    finished_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="finished_bookings",
+    )
     scheduled_start_before_early_start = models.DateTimeField(null=True, blank=True)
     scheduled_end_before_early_finish = models.DateTimeField(null=True, blank=True)
     released_early = models.BooleanField(default=False)

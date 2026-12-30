@@ -567,11 +567,17 @@ def _require_start_actor(booking: Booking, user: User) -> None:
 def _require_lifecycle_actor(booking: Booking, user: User) -> None:
     if user.role == User.Role.ADMIN:
         return
-    if booking.requester_id != user.id:
-        raise LifecycleRuleError(
-            "Only the booking requester or an administrator can perform this action.",
-            status_code=status.HTTP_403_FORBIDDEN,
-        )
+    if (
+        user.role == User.Role.TEAM_MEMBER
+        and user.is_active
+        and user.team_id is not None
+        and user.team_id == booking.team_id
+    ):
+        return
+    raise LifecycleRuleError(
+        "Only a member of this team or an administrator can perform this action.",
+        status_code=status.HTTP_403_FORBIDDEN,
+    )
 
 
 def _expire_pending_extensions(booking: Booking, now) -> None:
@@ -850,6 +856,7 @@ def start_meeting(*, booking_id: int, actor: User, now=None) -> Booking:
         booking.scheduled_start_before_early_start = previous_start
         booking.start_time = current_time
         booking.actual_start_time = current_time
+        booking.started_by = actor
         booking.save(
             update_fields=[
                 "original_start_time",
@@ -857,6 +864,7 @@ def start_meeting(*, booking_id: int, actor: User, now=None) -> Booking:
                 "scheduled_start_before_early_start",
                 "start_time",
                 "actual_start_time",
+                "started_by",
                 "updated_at",
             ]
         )
@@ -865,7 +873,8 @@ def start_meeting(*, booking_id: int, actor: User, now=None) -> Booking:
         audit_reason = f"Meeting started early ({early_mins}m before scheduled start)."
     else:
         booking.actual_start_time = current_time
-        booking.save(update_fields=["actual_start_time", "updated_at"])
+        booking.started_by = actor
+        booking.save(update_fields=["actual_start_time", "started_by", "updated_at"])
         audit_action = BookingAuditLog.Action.STARTED
         audit_reason = "Meeting started."
 
@@ -940,7 +949,8 @@ def finish_meeting(*, booking_id: int, actor: User, now=None) -> Booking:
 
     previous_end = booking.end_time
     booking.actual_finish_time = current_time
-    update_fields = ["actual_finish_time", "updated_at"]
+    booking.finished_by = actor
+    update_fields = ["actual_finish_time", "finished_by", "updated_at"]
 
     if current_time < previous_end:
         booking.released_early = True

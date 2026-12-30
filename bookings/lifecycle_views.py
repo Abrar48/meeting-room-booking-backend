@@ -95,7 +95,7 @@ class CurrentMeetingView(APIView):
         now_utc = timezone.now()
 
         base_qs = (
-            Booking.objects.select_related("team", "requester")
+            Booking.objects.select_related("team", "requester", "started_by", "finished_by")
             .prefetch_related("extension_requests", "attendances")
             .filter(
                 status=Booking.Status.APPROVED,

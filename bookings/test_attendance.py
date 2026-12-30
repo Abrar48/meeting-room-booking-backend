@@ -283,3 +283,53 @@ class MeetingAttendanceTests(APITestCase):
         self.assertIsNotNone(peer_att.checked_in_at)
         self.assertEqual(peer_att.marked_by_id, self.member_peer.id)
         self.assertEqual(starter_att.status, MeetingAttendance.Status.ABSENT)
+
+    def test_non_requester_teammate_can_extend_and_finish_with_actor_tracking(self):
+        # Peer (not original requester) starts the meeting
+        self.client.force_authenticate(user=self.member_peer)
+        start_resp = self.client.post(f"/api/bookings/{self.booking.id}/start/")
+        self.assertEqual(start_resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(
+            start_resp.data["data"]["booking"]["started_by"]["id"],
+            self.member_peer.id,
+        )
+
+        # Other team is blocked (403) on extend and finish
+        self.client.force_authenticate(user=self.member_other_team)
+        ext_blocked = self.client.post(
+            f"/api/bookings/{self.booking.id}/extensions/",
+            {"requested_minutes": 10, "note": "Need more time"},
+            format="json",
+        )
+        self.assertEqual(ext_blocked.status_code, status.HTTP_403_FORBIDDEN)
+        fin_blocked = self.client.post(f"/api/bookings/{self.booking.id}/finish/")
+        self.assertEqual(fin_blocked.status_code, status.HTTP_403_FORBIDDEN)
+
+        # Peer requests extension (records requester = peer)
+        self.client.force_authenticate(user=self.member_peer)
+        ext_resp = self.client.post(
+            f"/api/bookings/{self.booking.id}/extensions/",
+            {"requested_minutes": 10, "note": "Wrap up discussion"},
+            format="json",
+        )
+        self.assertEqual(ext_resp.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(
+            ext_resp.data["data"]["extension"]["requested_by_id"],
+            self.member_peer.id,
+        )
+        self.assertEqual(
+            ext_resp.data["data"]["booking"]["latest_extension_requested_by"]["id"],
+            self.member_peer.id,
+        )
+
+        # Peer finishes meeting (records finished_by = peer)
+        fin_resp = self.client.post(f"/api/bookings/{self.booking.id}/finish/")
+        self.assertEqual(fin_resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(
+            fin_resp.data["data"]["booking"]["started_by"]["id"],
+            self.member_peer.id,
+        )
+        self.assertEqual(
+            fin_resp.data["data"]["booking"]["finished_by"]["id"],
+            self.member_peer.id,
+        )

@@ -2004,16 +2004,17 @@ class GlobalRoomStatusCurrentMeetingTests(TestCase):
             status.HTTP_403_FORBIDDEN,
         )
 
-        # Same-team non-requester peer cannot finish or extend (start is allowed for team members)
-        peer_a = User.objects.create_user(
-            username="global_peer_a",
-            email="global_peer_a@example.com",
+        # Cross-team member cannot finish or extend another team's meeting
+        other_team = Team.objects.create(name="Other Unrelated Team")
+        other_member = User.objects.create_user(
+            username="global_other_team",
+            email="global_other_team@example.com",
             password="Password123!",
             role=User.Role.TEAM_MEMBER,
-            team=self.team_a,
+            team=other_team,
             is_active=True,
         )
-        self.client.force_authenticate(user=peer_a)
+        self.client.force_authenticate(user=other_member)
         for path, body in (
             (f"/api/bookings/{b_a.id}/finish/", None),
             (f"/api/bookings/{b_a.id}/extensions/", {"requested_minutes": 10}),

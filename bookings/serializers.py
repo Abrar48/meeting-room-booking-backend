@@ -14,6 +14,17 @@ from bookings.models import (
 )
 
 
+def _serialize_actor(user):
+    if user is None:
+        return None
+    full_name = f"{user.first_name} {user.last_name}".strip() or user.username
+    return {
+        "id": user.id,
+        "username": user.username,
+        "full_name": full_name,
+    }
+
+
 def _get_pending_extension(booking: Booking):
     prefetched = getattr(booking, "_prefetched_objects_cache", {})
     if "extension_requests" in prefetched:
@@ -312,6 +323,9 @@ class BookingDetailSerializer(LifecycleTrackingFieldsMixin, serializers.ModelSer
     is_early_start = serializers.SerializerMethodField()
     start_blocked_reason = serializers.SerializerMethodField()
     my_attendance_status = serializers.SerializerMethodField()
+    started_by = serializers.SerializerMethodField()
+    finished_by = serializers.SerializerMethodField()
+    latest_extension_requested_by = serializers.SerializerMethodField()
 
     class Meta:
         model = Booking
@@ -346,6 +360,9 @@ class BookingDetailSerializer(LifecycleTrackingFieldsMixin, serializers.ModelSer
             "is_early_start",
             "start_blocked_reason",
             "my_attendance_status",
+            "started_by",
+            "finished_by",
+            "latest_extension_requested_by",
             "pending_extension",
             "latest_extension",
             "pending_reschedule",
@@ -382,6 +399,28 @@ class BookingDetailSerializer(LifecycleTrackingFieldsMixin, serializers.ModelSer
 
     def get_start_blocked_reason(self, obj: Booking):
         return self._start_eligibility(obj)["start_blocked_reason"]
+
+    def get_started_by(self, obj: Booking):
+        if obj.started_by_id is None:
+            return None
+        return _serialize_actor(obj.started_by)
+
+    def get_finished_by(self, obj: Booking):
+        if obj.finished_by_id is None:
+            return None
+        return _serialize_actor(obj.finished_by)
+
+    def get_latest_extension_requested_by(self, obj: Booking):
+        ext = _get_latest_extension(obj)
+        if ext is None:
+            return None
+        if ext.requester is None:
+            return {
+                "id": None,
+                "username": "Deleted User",
+                "full_name": "Deleted User",
+            }
+        return _serialize_actor(ext.requester)
 
     def get_pending_extension(self, obj: Booking):
         ext = _get_pending_extension(obj)

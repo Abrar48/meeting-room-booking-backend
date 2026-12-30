@@ -272,7 +272,7 @@ class MyTeamRequestsView(APIView):
         expire_overdue_pending_bookings()
 
         queryset = (
-            Booking.objects.select_related("team", "requester")
+            Booking.objects.select_related("team", "requester", "started_by", "finished_by")
             .prefetch_related("extension_requests", "attendances")
             .filter(team=user.team)
             .order_by("-created_at")
