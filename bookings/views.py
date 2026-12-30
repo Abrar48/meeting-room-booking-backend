@@ -330,7 +330,7 @@ class CancelOwnPendingBookingView(APIView):
 
     def _execute_cancel(self, request, booking_id: int):
         booking = (
-            Booking.objects.select_for_update()
+            Booking.objects.select_for_update(of=("self",))
             .select_related("team", "requester")
             .filter(id=booking_id)
             .first()
@@ -522,7 +522,7 @@ class AdminApproveBookingView(APIView):
             )
 
         booking = (
-            Booking.objects.select_for_update()
+            Booking.objects.select_for_update(of=("self",))
             .select_related("team", "requester")
             .filter(id=booking_id)
             .first()
@@ -652,7 +652,7 @@ class AdminRejectBookingView(APIView):
             )
 
         booking = (
-            Booking.objects.select_for_update()
+            Booking.objects.select_for_update(of=("self",))
             .select_related("team", "requester")
             .filter(id=booking_id)
             .first()
@@ -758,7 +758,7 @@ class AdminCancelBookingView(APIView):
             )
 
         booking = (
-            Booking.objects.select_for_update()
+            Booking.objects.select_for_update(of=("self",))
             .select_related("team", "requester")
             .filter(id=booking_id)
             .first()

@@ -54,7 +54,7 @@ class AdminReassignBookingView(APIView):
         bookings = {
             booking.id: booking
             for booking in (
-                Booking.objects.select_for_update()
+                Booking.objects.select_for_update(of=("self",))
                 .select_related("team", "requester")
                 .filter(id__in=[booking_id, target_id])
                 .order_by("id")
