@@ -95,7 +95,7 @@ def supersede_pending_reschedules_for_booking(
     """
     current_time = ensure_aware_utc(now or timezone.now())
     pending_list = list(
-        MeetingRescheduleRequest.objects.select_for_update()
+        MeetingRescheduleRequest.objects.select_for_update(of=("self",))
         .select_related("booking", "booking__team", "requester")
         .filter(
             booking=booking,

@@ -747,7 +747,7 @@ def start_meeting(*, booking_id: int, actor: User, now=None) -> Booking:
     current_time = now or timezone.now()
 
     booking = (
-        Booking.objects.select_for_update()
+        Booking.objects.select_for_update(of=("self",))
         .select_related("team", "requester")
         .filter(id=booking_id)
         .first()
@@ -845,9 +845,11 @@ def start_meeting(*, booking_id: int, actor: User, now=None) -> Booking:
         audit_action = BookingAuditLog.Action.STARTED
         audit_reason = "Meeting started."
 
+    from bookings.attendance_services import seed_attendance_on_meeting_start
     from bookings.email_services import invalidate_pending_reminders_for_booking
     from bookings.reschedule_services import supersede_pending_reschedules_for_booking
 
+    seed_attendance_on_meeting_start(booking, starter=actor, now=current_time)
     invalidate_pending_reminders_for_booking(booking)
     supersede_pending_reschedules_for_booking(
         booking,
@@ -881,7 +883,7 @@ def finish_meeting(*, booking_id: int, actor: User, now=None) -> Booking:
     current_time = now or timezone.now()
 
     booking = (
-        Booking.objects.select_for_update()
+        Booking.objects.select_for_update(of=("self",))
         .select_related("team", "requester")
         .filter(id=booking_id)
         .first()
@@ -973,7 +975,7 @@ def request_meeting_extension(
     current_time = now or timezone.now()
 
     booking = (
-        Booking.objects.select_for_update()
+        Booking.objects.select_for_update(of=("self",))
         .select_related("team", "requester")
         .filter(id=booking_id)
         .first()

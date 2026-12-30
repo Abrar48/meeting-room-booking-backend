@@ -238,6 +238,7 @@ class BookingAuditLog(models.Model):
         REGISTRATION_REJECTED = "REGISTRATION_REJECTED", "Registration Rejected"
         RESCHEDULE_SUPERSEDED = "RESCHEDULE_SUPERSEDED", "Reschedule Superseded"
         RESCHEDULE_EXPIRED = "RESCHEDULE_EXPIRED", "Reschedule Expired"
+        ATTENDANCE_UPDATED = "ATTENDANCE_UPDATED", "Attendance Updated"
 
     booking = models.ForeignKey(
         Booking,
@@ -790,4 +791,59 @@ class MeetingAudioTranscript(models.Model):
             f"MeetingAudioTranscript #{self.id} "
             f"(booking={self.booking_id}, author={self.author_id}, "
             f"status={self.transcription_status})"
+        )
+
+
+class MeetingAttendance(models.Model):
+    class Status(models.TextChoices):
+        PRESENT = "PRESENT", "Present"
+        ABSENT = "ABSENT", "Absent"
+
+    booking = models.ForeignKey(
+        Booking,
+        on_delete=models.CASCADE,
+        related_name="attendances",
+    )
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="meeting_attendances",
+    )
+    status = models.CharField(
+        max_length=16,
+        choices=Status.choices,
+        default=Status.ABSENT,
+        db_index=True,
+    )
+    checked_in_at = models.DateTimeField(null=True, blank=True)
+    marked_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="marked_attendances",
+    )
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = "meeting_attendances"
+        ordering = ["id"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["booking", "user"],
+                condition=Q(user__isnull=False),
+                name="unique_attendance_per_booking_user",
+            ),
+        ]
+        indexes = [
+            models.Index(fields=["booking", "status"]),
+        ]
+
+    def __str__(self):
+        user_label = self.user.username if self.user else "Deleted User"
+        return (
+            f"MeetingAttendance #{self.id} "
+            f"(booking={self.booking_id}, user={user_label}, status={self.status})"
         )

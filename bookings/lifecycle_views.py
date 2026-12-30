@@ -96,7 +96,7 @@ class CurrentMeetingView(APIView):
 
         base_qs = (
             Booking.objects.select_related("team", "requester")
-            .prefetch_related("extension_requests")
+            .prefetch_related("extension_requests", "attendances")
             .filter(
                 status=Booking.Status.APPROVED,
                 actual_finish_time__isnull=True,

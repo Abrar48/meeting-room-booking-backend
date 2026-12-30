@@ -14,6 +14,10 @@ from bookings.analytics_views import (
     AdminAnalyticsView,
     AdminReportingPolicyView,
 )
+from bookings.attendance_views import (
+    AdminBookingAttendanceListView,
+    AdminBookingAttendanceUpdateView,
+)
 from bookings.audio_views import AdminAudioTranscriptListView
 from bookings.audit_views import AdminAuditLogListView
 from bookings.email_views import (
@@ -394,5 +398,25 @@ urlpatterns = [
         "bookings/<int:booking_id>/audio-transcripts",
         AdminAudioTranscriptListView.as_view(),
         name="admin-booking-audio-transcripts-no-slash",
+    ),
+    path(
+        "bookings/<int:booking_id>/attendance/",
+        AdminBookingAttendanceListView.as_view(),
+        name="admin-booking-attendance-list",
+    ),
+    path(
+        "bookings/<int:booking_id>/attendance",
+        AdminBookingAttendanceListView.as_view(),
+        name="admin-booking-attendance-list-no-slash",
+    ),
+    path(
+        "bookings/<int:booking_id>/attendance/<int:user_id>/",
+        AdminBookingAttendanceUpdateView.as_view(),
+        name="admin-booking-attendance-update",
+    ),
+    path(
+        "bookings/<int:booking_id>/attendance/<int:user_id>",
+        AdminBookingAttendanceUpdateView.as_view(),
+        name="admin-booking-attendance-update-no-slash",
     ),
 ]

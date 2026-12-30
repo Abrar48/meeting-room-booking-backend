@@ -311,6 +311,7 @@ class BookingDetailSerializer(LifecycleTrackingFieldsMixin, serializers.ModelSer
     can_start = serializers.SerializerMethodField()
     is_early_start = serializers.SerializerMethodField()
     start_blocked_reason = serializers.SerializerMethodField()
+    my_attendance_status = serializers.SerializerMethodField()
 
     class Meta:
         model = Booking
@@ -344,6 +345,7 @@ class BookingDetailSerializer(LifecycleTrackingFieldsMixin, serializers.ModelSer
             "can_start",
             "is_early_start",
             "start_blocked_reason",
+            "my_attendance_status",
             "pending_extension",
             "latest_extension",
             "pending_reschedule",
@@ -386,6 +388,22 @@ class BookingDetailSerializer(LifecycleTrackingFieldsMixin, serializers.ModelSer
         if ext is None:
             return None
         return MeetingExtensionSerializer(ext).data
+
+    def get_my_attendance_status(self, obj: Booking):
+        actor = self.context.get("actor")
+        if actor is None or not getattr(actor, "is_authenticated", False):
+            return None
+        prefetched = getattr(obj, "_prefetched_objects_cache", {})
+        if "attendances" in prefetched:
+            for att in prefetched["attendances"]:
+                if att.user_id == actor.id:
+                    return att.status
+            return None
+        return (
+            obj.attendances.filter(user_id=actor.id)
+            .values_list("status", flat=True)
+            .first()
+        )
 
     def get_latest_extension(self, obj: Booking):
         ext = _get_latest_extension(obj)

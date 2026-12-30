@@ -1,5 +1,6 @@
 from django.urls import path
 
+from bookings.attendance_views import BookingCheckInView
 from bookings.audio_views import (
     MemberAudioTranscriptDetailView,
     MemberAudioTranscriptListView,
@@ -242,5 +243,15 @@ urlpatterns = [
         "<int:booking_id>/audio-transcripts/<int:transcript_id>",
         MemberAudioTranscriptDetailView.as_view(),
         name="booking-audio-transcript-detail-no-slash",
+    ),
+    path(
+        "<int:booking_id>/check-in/",
+        BookingCheckInView.as_view(),
+        name="booking-check-in",
+    ),
+    path(
+        "<int:booking_id>/check-in",
+        BookingCheckInView.as_view(),
+        name="booking-check-in-no-slash",
     ),
 ]

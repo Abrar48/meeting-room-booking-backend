@@ -273,7 +273,7 @@ class MyTeamRequestsView(APIView):
 
         queryset = (
             Booking.objects.select_related("team", "requester")
-            .prefetch_related("extension_requests")
+            .prefetch_related("extension_requests", "attendances")
             .filter(team=user.team)
             .order_by("-created_at")
         )
@@ -298,7 +298,7 @@ class MyTeamRequestsView(APIView):
         serialized_requests = BookingDetailSerializer(
             queryset,
             many=True,
-            context={"now": now_utc},
+            context={"now": now_utc, "actor": user},
         ).data
 
         return api_response(
