@@ -71,3 +71,57 @@ class AdminApproveRejectBookingTests(APITestCase):
             resp.data["data"]["booking"]["requester"]["username"],
             "Deleted User",
         )
+
+    def test_admin_can_reschedule_approve_normal_and_deleted_requester(self):
+        from datetime import datetime, time
+        from datetime import timezone as dt_timezone
+
+        dhaka = dt_timezone(timedelta(hours=6))
+        today_dhaka = timezone.now().astimezone(dhaka).date()
+        # Use an early past slot and late future slot on today's Dhaka date.
+        now = timezone.now()
+        old_start = min(
+            now - timedelta(minutes=30),
+            datetime.combine(today_dhaka, time(0, 15), tzinfo=dhaka),
+        )
+        old_end = old_start + timedelta(hours=1)
+        new_start = max(
+            now + timedelta(minutes=30),
+            datetime.combine(today_dhaka, time(21, 0), tzinfo=dhaka),
+        )
+        new_end = new_start + timedelta(hours=1)
+
+        if new_end.astimezone(dhaka).date() != today_dhaka:
+            new_start = datetime.combine(today_dhaka, time(22, 0), tzinfo=dhaka)
+            new_end = datetime.combine(today_dhaka, time(23, 0), tzinfo=dhaka)
+
+        for idx, req_user in enumerate((self.member, None)):
+            booking = Booking.objects.create(
+                team=self.team,
+                requester=req_user,
+                purpose=f"Reschedule Approve {idx}",
+                start_time=old_start,
+                end_time=old_end,
+                original_start_time=old_start,
+                original_end_time=old_end,
+                status=Booking.Status.PENDING,
+            )
+            slot_offset = timedelta(hours=idx)
+            resp = self.client.post(
+                f"/api/admin/bookings/{booking.id}/reschedule-approve/",
+                {
+                    "new_start_time": (new_start + slot_offset).isoformat(),
+                    "new_end_time": (new_end + slot_offset).isoformat(),
+                    "reason": "Moving to available same-day slot.",
+                    "decision_note": "Approved.",
+                },
+                format="json",
+            )
+            self.assertEqual(resp.status_code, status.HTTP_200_OK, resp.data)
+            booking.refresh_from_db()
+            self.assertEqual(booking.status, Booking.Status.APPROVED)
+            if req_user is None:
+                self.assertEqual(
+                    resp.data["data"]["booking"]["requester"]["username"],
+                    "Deleted User",
+                )

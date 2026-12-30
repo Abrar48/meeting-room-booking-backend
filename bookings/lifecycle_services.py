@@ -1100,7 +1100,7 @@ def modify_pending_extension(
     current_time = now or timezone.now()
 
     ext = (
-        MeetingExtensionRequest.objects.select_for_update()
+        MeetingExtensionRequest.objects.select_for_update(of=("self",))
         .select_related("booking", "booking__team", "booking__requester")
         .filter(id=extension_id, booking_id=booking_id)
         .first()
@@ -1188,7 +1188,7 @@ def withdraw_pending_extension(
     current_time = now or timezone.now()
 
     ext = (
-        MeetingExtensionRequest.objects.select_for_update()
+        MeetingExtensionRequest.objects.select_for_update(of=("self",))
         .select_related("booking", "booking__team", "booking__requester")
         .filter(id=extension_id, booking_id=booking_id)
         .first()
@@ -1267,7 +1267,7 @@ def approve_extension_request(
     current_time = now or timezone.now()
 
     ext = (
-        MeetingExtensionRequest.objects.select_for_update()
+        MeetingExtensionRequest.objects.select_for_update(of=("self",))
         .select_related("booking", "booking__team", "booking__requester", "requester")
         .filter(id=extension_id)
         .first()
@@ -1420,7 +1420,7 @@ def reject_extension_request(
     current_time = now or timezone.now()
 
     ext = (
-        MeetingExtensionRequest.objects.select_for_update()
+        MeetingExtensionRequest.objects.select_for_update(of=("self",))
         .select_related("booking", "booking__team", "requester")
         .filter(id=extension_id)
         .first()

@@ -102,7 +102,7 @@ def expire_overdue_pending_bookings(*, now=None, batch_size: int = 200) -> int:
         with transaction.atomic():
             acquire_booking_schedule_lock()
             overdue = list(
-                Booking.objects.select_for_update()
+                Booking.objects.select_for_update(of=("self",))
                 .select_related("team", "requester")
                 .filter(
                     status=Booking.Status.PENDING,
@@ -166,7 +166,7 @@ def reschedule_and_approve_pending_booking(
     with transaction.atomic():
         acquire_booking_schedule_lock()
         booking = (
-            Booking.objects.select_for_update()
+            Booking.objects.select_for_update(of=("self",))
             .select_related("team", "requester")
             .filter(id=booking_id)
             .first()

@@ -242,7 +242,7 @@ class MemberMeetingNoteView(APIView):
                     )
 
                 note = (
-                    MeetingNote.objects.select_for_update()
+                    MeetingNote.objects.select_for_update(of=("self",))
                     .select_related("author")
                     .filter(booking=booking, author=request.user)
                     .first()

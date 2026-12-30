@@ -381,7 +381,7 @@ def create_reschedule_request(
     current_time = ensure_aware_utc(now or timezone.now())
 
     booking = (
-        Booking.objects.select_for_update()
+        Booking.objects.select_for_update(of=("self",))
         .select_related("team", "requester")
         .filter(id=booking_id)
         .first()
@@ -483,7 +483,7 @@ def modify_reschedule_request(
     current_time = ensure_aware_utc(now or timezone.now())
 
     res_req = (
-        MeetingRescheduleRequest.objects.select_for_update()
+        MeetingRescheduleRequest.objects.select_for_update(of=("self",))
         .select_related("booking", "booking__team", "requester")
         .filter(id=request_id, booking_id=booking_id)
         .first()
@@ -592,7 +592,7 @@ def withdraw_reschedule_request(
     current_time = ensure_aware_utc(now or timezone.now())
 
     res_req = (
-        MeetingRescheduleRequest.objects.select_for_update()
+        MeetingRescheduleRequest.objects.select_for_update(of=("self",))
         .select_related("booking", "booking__team", "requester")
         .filter(id=request_id, booking_id=booking_id)
         .first()
@@ -668,7 +668,7 @@ def reject_reschedule_request(
         raise RescheduleRuleError("A rejection reason is required.")
 
     res_req = (
-        MeetingRescheduleRequest.objects.select_for_update()
+        MeetingRescheduleRequest.objects.select_for_update(of=("self",))
         .select_related("booking", "booking__team", "requester")
         .filter(id=request_id)
         .first()
@@ -755,7 +755,7 @@ def _commit_reschedule_with_resolutions(
 
     # Identify all overlapping APPROVED bookings (locked in deterministic order)
     overlapping = list(
-        Booking.objects.select_for_update()
+        Booking.objects.select_for_update(of=("self",))
         .select_related("team", "requester")
         .filter(
             status=Booking.Status.APPROVED,
@@ -1132,7 +1132,7 @@ def approve_or_resolve_reschedule_request(
         current_time = ensure_aware_utc(now or timezone.now())
 
         res_req = (
-            MeetingRescheduleRequest.objects.select_for_update()
+            MeetingRescheduleRequest.objects.select_for_update(of=("self",))
             .select_related("booking", "booking__team", "requester")
             .filter(id=request_id)
             .first()
@@ -1158,7 +1158,7 @@ def approve_or_resolve_reschedule_request(
             )
 
         booking = (
-            Booking.objects.select_for_update()
+            Booking.objects.select_for_update(of=("self",))
             .select_related("team", "requester")
             .get(pk=res_req.booking_id)
         )
@@ -1232,7 +1232,7 @@ def admin_direct_reschedule(
     current_time = ensure_aware_utc(now or timezone.now())
 
     booking = (
-        Booking.objects.select_for_update()
+        Booking.objects.select_for_update(of=("self",))
         .select_related("team", "requester")
         .filter(id=booking_id)
         .first()
@@ -1281,7 +1281,7 @@ def assign_awaiting_reschedule_slot(
         raise RescheduleRuleError("New start time must be in the future.")
 
     booking = (
-        Booking.objects.select_for_update()
+        Booking.objects.select_for_update(of=("self",))
         .select_related("team", "requester")
         .filter(id=booking_id)
         .first()
@@ -1373,7 +1373,7 @@ def cancel_awaiting_reschedule_booking(
         raise RescheduleRuleError("A cancellation reason is required.")
 
     booking = (
-        Booking.objects.select_for_update()
+        Booking.objects.select_for_update(of=("self",))
         .select_related("team", "requester")
         .filter(id=booking_id)
         .first()
