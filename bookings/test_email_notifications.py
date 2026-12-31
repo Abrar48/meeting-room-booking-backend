@@ -145,6 +145,79 @@ class TransactionalEmailNotificationTests(APITestCase):
         self.assertIn("Rejected", mail.outbox[0].subject)
 
     @override_settings(**LOCMEM_ENABLED)
+    def test_approval_and_reschedule_email_sent_to_all_active_team_members(self):
+        other_team = Team.objects.create(name="Other Email Team")
+        # Second active member in same team
+        User.objects.create_user(
+            username="email_peer",
+            email="peer@company.test",
+            password="Password123!",
+            role=User.Role.TEAM_MEMBER,
+            team=self.team,
+            is_active=True,
+        )
+        # Duplicate email (different casing) in same team — must be deduplicated
+        User.objects.create_user(
+            username="email_dup",
+            email="PEER@COMPANY.TEST",
+            password="Password123!",
+            role=User.Role.TEAM_MEMBER,
+            team=self.team,
+            is_active=True,
+        )
+        # Active member with blank email — skipped
+        User.objects.create_user(
+            username="email_blank",
+            email="",
+            password="Password123!",
+            role=User.Role.TEAM_MEMBER,
+            team=self.team,
+            is_active=True,
+        )
+        # Inactive member in same team — excluded
+        User.objects.create_user(
+            username="email_inactive",
+            email="inactive@company.test",
+            password="Password123!",
+            role=User.Role.TEAM_MEMBER,
+            team=self.team,
+            is_active=False,
+        )
+        # Active member in another team — excluded
+        User.objects.create_user(
+            username="email_other",
+            email="other@company.test",
+            password="Password123!",
+            role=User.Role.TEAM_MEMBER,
+            team=other_team,
+            is_active=True,
+        )
+
+        # 1. Approve booking via API
+        booking = self._make_booking(status_val=Booking.Status.PENDING)
+        self.client.force_authenticate(user=self.admin)
+        with self.captureOnCommitCallbacks(execute=True):
+            res = self.client.patch(
+                f"/api/admin/bookings/{booking.id}/approve/",
+                {"decision_note": "Approved for whole team"},
+                format="json",
+            )
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(mail.outbox), 1)
+        lower_to = [addr.lower() for addr in mail.outbox[0].to]
+        self.assertCountEqual(lower_to, ["member@company.test", "peer@company.test"])
+
+        # 2. Works safely for RESCHEDULED when booking.requester is None
+        mail.outbox.clear()
+        orphan_booking = self._make_booking(status_val=Booking.Status.APPROVED)
+        orphan_booking.requester = None
+        orphan_booking.save(update_fields=["requester"])
+        send_booking_status_email(orphan_booking, "RESCHEDULED", note="Moved slot")
+        self.assertEqual(len(mail.outbox), 1)
+        lower_to_orphan = [addr.lower() for addr in mail.outbox[0].to]
+        self.assertCountEqual(lower_to_orphan, ["member@company.test", "peer@company.test"])
+
+    @override_settings(**LOCMEM_ENABLED)
     def test_smtp_exception_never_breaks_booking_approval_endpoint(self):
         booking = self._make_booking(status_val=Booking.Status.PENDING)
         self.client.force_authenticate(user=self.admin)

@@ -481,13 +481,56 @@ def send_booking_requested_email(booking) -> None:
     )
 
 
-def send_booking_status_email(booking, status: str, note: str = "") -> None:
-    """Notify owning member when a booking is APPROVED/REJECTED/CANCELLED/RESCHEDULED."""
+def _get_team_booking_recipients(booking) -> list[str]:
+    """Return deduplicated (case-insensitive) non-empty emails for all active team members."""
+    from django.contrib.auth import get_user_model
+
+    User = get_user_model()
+    seen: set[str] = set()
+    recipients: list[str] = []
+
+    def _add(raw_email: str | None) -> None:
+        if not raw_email:
+            return
+        cleaned = raw_email.strip()
+        if not cleaned:
+            return
+        key = cleaned.lower()
+        if key not in seen:
+            seen.add(key)
+            recipients.append(cleaned)
+
+    team_id = getattr(booking, "team_id", None)
+    if team_id is not None:
+        qs = (
+            User.objects.filter(team_id=team_id, is_active=True)
+            .exclude(email="")
+            .values_list("email", flat=True)
+        )
+        for email in qs:
+            _add(email)
+
     requester = getattr(booking, "requester", None)
-    if requester is None or not requester.email:
+    if requester is not None and getattr(requester, "is_active", False):
+        _add(getattr(requester, "email", None))
+
+    return recipients
+
+
+def send_booking_status_email(booking, status: str, note: str = "") -> None:
+    """Notify team (for APPROVED/RESCHEDULED) or requester (for REJECTED/CANCELLED)."""
+    norm_status = status.strip().upper()
+    if norm_status in ("APPROVED", "RESCHEDULED"):
+        recipients = _get_team_booking_recipients(booking)
+    else:
+        requester = getattr(booking, "requester", None)
+        if requester is None or not requester.email:
+            return
+        recipients = [requester.email]
+
+    if not recipients:
         return
 
-    norm_status = status.strip().upper()
     slot_text = _format_dhaka_range(booking.start_time, booking.end_time)
     team_name = booking.team.name if getattr(booking, "team", None) else ""
     subject = f"Booking {norm_status.title()}: {booking.purpose}"
@@ -504,7 +547,7 @@ def send_booking_status_email(booking, status: str, note: str = "") -> None:
     send_email_async(
         subject,
         "\n\n".join(lines),
-        [requester.email],
+        recipients,
         html_body=_build_html_email(
             heading=f"Booking {norm_status.title()}",
             status_badge=norm_status,
